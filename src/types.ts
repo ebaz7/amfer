@@ -52,6 +52,7 @@ export interface LogEntry {
 
 export interface SystemStatus {
   dbConnected: boolean;
+  dbError?: string | null;
   proxyConnected: boolean;
   uptime: string;
   totalRequests: number;

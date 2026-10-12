@@ -21,7 +21,8 @@
       "status": "active",
       "createdAt": "2026-06-10T07:22:06.507Z",
       "scope": "all",
-      "requestCount": 142
+      "requestCount": 143,
+      "lastUsed": "2026-09-21T09:15:25.828Z"
     },
     {
       "id": "key-2",
@@ -75,5 +76,53 @@
       "isCustom": false
     }
   ],
-  "logs": []
+  "logs": [
+    {
+      "id": "log-gt04ven",
+      "timestamp": "2026-09-21T09:15:25.829Z",
+      "url": "/api/v1/query",
+      "method": "POST",
+      "ip": "127.0.0.1",
+      "status": 200,
+      "responseTime": 18,
+      "source": "simulation",
+      "apiKeyName": "کانال وب‌سایت اصلی شرکت"
+    },
+    {
+      "id": "api-hit-1789982125828-y0cp",
+      "timestamp": "2026-09-21T09:15:25.828Z",
+      "method": "POST",
+      "url": "/api/v1/query",
+      "endpoint": "/api/v1/query",
+      "ip": "127.0.0.1",
+      "status": 200,
+      "responseTime": 0,
+      "message": "درخواست معتبر: کانال وب‌سایت اصلی شرکت",
+      "source": "api-gateway-v1"
+    },
+    {
+      "id": "ping-1789982120620",
+      "timestamp": "2026-09-21T09:15:20.620Z",
+      "method": "GET",
+      "url": "/api/v1/ping",
+      "endpoint": "/api/v1/ping",
+      "ip": "127.0.0.1",
+      "status": 200,
+      "responseTime": 0,
+      "message": "تست اتصال موفقیت‌آمیز (Ping)",
+      "source": "api-gateway-ping"
+    },
+    {
+      "id": "ping-1789982117544",
+      "timestamp": "2026-09-21T09:15:17.544Z",
+      "method": "GET",
+      "url": "/api/v1",
+      "endpoint": "/api/v1",
+      "ip": "127.0.0.1",
+      "status": 200,
+      "responseTime": 0,
+      "message": "تست اتصال موفقیت‌آمیز (Ping)",
+      "source": "api-gateway-ping"
+    }
+  ]
 }

@@ -2,6 +2,7 @@ import express from "express";
 import path from "path";
 import fs from "fs";
 import cors from "cors";
+import { exec } from "child_process";
 import { createServer as createViteServer } from "vite";
 import sql from "mssql";
 import { 
@@ -13,7 +14,11 @@ import {
 } from "./src/types.ts";
 
 const app = express();
-const PORT = Number(process.env.PORT || 3000);
+// Support port from CLI argument (--port 5000 or -p 5000) or process.env.PORT or fallback to 3000
+const cliArgs = process.argv.slice(2);
+const portFlagIdx = cliArgs.findIndex(arg => arg === "--port" || arg === "-p");
+const cliPort = portFlagIdx !== -1 && cliArgs[portFlagIdx + 1] ? Number(cliArgs[portFlagIdx + 1]) : null;
+const PORT = Number(cliPort || process.env.PORT || 3000);
 
 app.use(cors());
 app.use(express.json());
@@ -125,9 +130,39 @@ function loadStorage() {
   }
 }
 
-// Save storage back to file
-function saveStorage(data: any) {
-  fs.writeFileSync(DB_FILE, JSON.stringify(data, null, 2), "utf8");
+// Save storage back to file (Debounced & Non-blocking to prevent event loop lag)
+let saveStorageTimeout: NodeJS.Timeout | null = null;
+
+function saveStorage(data: any, immediate = false) {
+  if (data.logs && data.logs.length > 100) {
+    data.logs = data.logs.slice(0, 100);
+  }
+
+  if (immediate) {
+    if (saveStorageTimeout) {
+      clearTimeout(saveStorageTimeout);
+      saveStorageTimeout = null;
+    }
+    try {
+      fs.writeFileSync(DB_FILE, JSON.stringify(data, null, 2), "utf8");
+    } catch (e) {
+      console.error("Error writing storage file:", e);
+    }
+    return;
+  }
+
+  if (saveStorageTimeout) return;
+
+  saveStorageTimeout = setTimeout(() => {
+    saveStorageTimeout = null;
+    try {
+      fs.writeFile(DB_FILE, JSON.stringify(data, null, 2), "utf8", (err) => {
+        if (err) console.error("Error saving gateway storage async:", err);
+      });
+    } catch (e) {
+      console.error("Error in async saveStorage:", e);
+    }
+  }, 1500);
 }
 
 // Global data cache initialized from JSON file
@@ -136,9 +171,47 @@ let storage = loadStorage();
 // Database connection pool holder
 let sqlPool: sql.ConnectionPool | null = null;
 let isDbConnected = false;
+let lastDbError: string | null = null;
+let isConnecting = false;
 
-// Attempt to connect to Sayan Microsoft SQL Server
-async function connectToDatabase() {
+// Cached schema tables to avoid INFORMATION_SCHEMA query overhead on every autoCorrectSayanQuery
+let cachedDbTables: string[] | null = null;
+let cachedDbTablesTime = 0;
+
+async function getDbTables(pool: sql.ConnectionPool): Promise<string[]> {
+  const now = Date.now();
+  if (cachedDbTables && (now - cachedDbTablesTime < 300000)) { // 5 minutes cache
+    return cachedDbTables;
+  }
+  try {
+    const tablesResult = await pool.request().query(
+      "SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_TYPE = 'BASE TABLE';"
+    );
+    cachedDbTables = tablesResult.recordset.map((r: any) => r.TABLE_NAME) as string[];
+    cachedDbTablesTime = now;
+    return cachedDbTables;
+  } catch (e) {
+    return cachedDbTables || [];
+  }
+}
+
+// Attempt to connect to Sayan Microsoft SQL Server (creates and maintains a SINGLE global pool)
+async function connectToDatabase(force = false): Promise<boolean> {
+  if (!force && sqlPool && sqlPool.connected) {
+    return true;
+  }
+
+  if (isConnecting) {
+    let tries = 0;
+    while (isConnecting && tries < 25) {
+      await new Promise(r => setTimeout(r, 200));
+      tries++;
+    }
+    return isDbConnected;
+  }
+
+  isConnecting = true;
+
   if (sqlPool) {
     try {
       await sqlPool.close();
@@ -148,9 +221,10 @@ async function connectToDatabase() {
 
   const { host, port, database, user, pass, encrypt, trustServerCertificate } = storage.dbConfig;
   
-  if (pass === undefined) {
-    // If password is undefined, do not try to run real database connection
+  if (pass === undefined || pass === null) {
     isDbConnected = false;
+    lastDbError = "رمز عبور تعریف نشده است";
+    isConnecting = false;
     return false;
   }
 
@@ -169,10 +243,17 @@ async function connectToDatabase() {
     database: database,
     user: user,
     password: pass,
+    pool: {
+      max: 20,
+      min: 2,
+      idleTimeoutMillis: 60000,
+      acquireTimeoutMillis: 10000
+    },
     options: {
-      encrypt: encrypt,
-      trustServerCertificate: trustServerCertificate,
-      connectTimeout: 8000
+      encrypt: Boolean(encrypt),
+      trustServerCertificate: Boolean(trustServerCertificate),
+      connectTimeout: 5000,
+      requestTimeout: 15000
     }
   };
 
@@ -191,20 +272,69 @@ async function connectToDatabase() {
   }
 
   try {
-    sqlPool = new sql.ConnectionPool(configStr);
-    await sqlPool.connect();
+    console.log(`[MSSQL Global Pool] Initializing pool to ${serverHost}/${database}...`);
+    const pool = new sql.ConnectionPool(configStr);
+    
+    pool.on('error', (err) => {
+      console.error("[MSSQL Global Pool Error]:", err.message);
+      isDbConnected = false;
+      lastDbError = err.message;
+    });
+
+    await pool.connect();
+    sqlPool = pool;
     isDbConnected = true;
-    console.log("Successfully connected to Sayan MS SQL Server database.");
+    lastDbError = null;
+    cachedDbTables = null; // Clear cache on new pool init
+    console.log("Successfully connected and initialized global MSSQL Connection Pool.");
+    isConnecting = false;
     return true;
   } catch (err: any) {
     console.error("SQL Connection Failed:", err.message);
     isDbConnected = false;
+    lastDbError = err.message || "خطای ناشناخته در اتصال به SQL Server";
+    isConnecting = false;
     return false;
   }
 }
 
-// Call on startup
+// Global accessor to retrieve existing warm connection pool
+async function getDbPool(forceReconnect = false): Promise<sql.ConnectionPool | null> {
+  if (!forceReconnect && sqlPool && sqlPool.connected) {
+    return sqlPool;
+  }
+  const connected = await connectToDatabase(forceReconnect);
+  if (connected && sqlPool && sqlPool.connected) {
+    return sqlPool;
+  }
+  return null;
+}
+
+// Active Keep-Alive Heartbeat for MSSQL Connection Pool (Prevents idle socket drops & high latency)
+let keepAliveTimer: NodeJS.Timeout | null = null;
+
+function startKeepAliveHeartbeat() {
+  if (keepAliveTimer) clearInterval(keepAliveTimer);
+  keepAliveTimer = setInterval(async () => {
+    if (sqlPool && sqlPool.connected) {
+      try {
+        await sqlPool.request().query("SELECT 1 AS health_check;");
+      } catch (err: any) {
+        console.warn("[MSSQL Keep-Alive] Health ping failed, auto-refreshing connection pool:", err.message);
+        isDbConnected = false;
+        lastDbError = err.message;
+        connectToDatabase(true);
+      }
+    } else if (!isDbConnected && storage.dbConfig.pass) {
+      // Auto reconnect if database was temporarily down
+      connectToDatabase(true);
+    }
+  }, 30000); // Ping every 30 seconds
+}
+
+// Call on startup once
 connectToDatabase();
+startKeepAliveHeartbeat();
 
 // --- SIMULATION DATABASE FOR SAYAN ---
 // When user does not have DB password, we provide extremely rich Persian simulated data
@@ -287,11 +417,213 @@ app.get("/api/gateway/status", (req, res) => {
 
   res.json({
     dbConnected: isDbConnected,
+    dbError: lastDbError,
     proxyConnected: storage.localConfig.useProxy,
     uptime: process.uptime(),
     totalRequests,
     successRate,
     time: new Date().toISOString()
+  });
+});
+
+// Reset Database Connection Pool
+app.post("/api/gateway/pool/reset", async (req, res) => {
+  console.log("[MSSQL] Manual connection pool reset requested");
+  cachedDbTables = null;
+  const connected = await connectToDatabase(true);
+  res.json({
+    success: true,
+    dbConnected: connected,
+    dbError: lastDbError,
+    message: connected 
+      ? "استخر اتصالات دیتابیس (Connection Pool) با موفقیت بازسازی و تازه‌سازی شد." 
+      : `خطا در بازسازی استخر اتصال: ${lastDbError || "ارتباط ناموفق"}`
+  });
+});
+
+// System Restart Endpoint
+app.post("/api/gateway/system/restart", async (req, res) => {
+  res.json({
+    success: true,
+    message: "دستور ریستارت سرویس صادر شد. سرور در حال بازنشانی است..."
+  });
+
+  setTimeout(() => {
+    console.log("[System] Restarting application process via PM2...");
+    exec("pm2 restart sayan-api || pm2 restart all", (err) => {
+      if (err) {
+        console.warn("PM2 restart command failed, exiting node process to force manager restart", err);
+        process.exit(0);
+      }
+    });
+  }, 1000);
+});
+
+// Backup & Restore Endpoints
+app.get(["/api/manager/download-bat", "/manager-bot.bat"], (req, res) => {
+  const batPath = path.join(process.cwd(), "manager-bot.bat");
+  if (fs.existsSync(batPath)) {
+    res.setHeader("Content-Type", "application/x-bat");
+    res.setHeader("Content-Disposition", 'attachment; filename="manager-bot.bat"');
+    res.sendFile(batPath);
+  } else {
+    res.status(404).json({ success: false, error: "File manager-bot.bat not found" });
+  }
+});
+
+app.post("/api/manager/cli", (req, res) => {
+  const { action, repoUrl } = req.body;
+  const scriptPath = path.join(process.cwd(), "scripts", "manager_cli.js");
+  
+  let cmd = `node "${scriptPath}" ${action || "backup"}`;
+  if (action === "update" && repoUrl) {
+    cmd += ` "${repoUrl}"`;
+  }
+
+  exec(cmd, { timeout: 120000 }, (err, stdout, stderr) => {
+    if (err) {
+      return res.status(500).json({
+        success: false,
+        error: err.message,
+        output: stderr || stdout
+      });
+    }
+    res.json({
+      success: true,
+      output: stdout,
+      message: `عملیات ${action} با موفقیت توسط منیجر بات اجرا گردید.`
+    });
+  });
+});
+
+app.get("/api/gateway/backup/export", (req, res) => {
+  const backupData = {
+    version: "1.2.0",
+    exportDate: new Date().toISOString(),
+    localConfig: storage.localConfig,
+    dbConfig: storage.dbConfig,
+    keys: storage.keys,
+    queries: storage.queries,
+    biConfig: storage.biConfig || {}
+  };
+
+  res.setHeader("Content-Type", "application/json");
+  res.setHeader("Content-Disposition", `attachment; filename=sayan_gateway_backup_${Date.now()}.json`);
+  res.send(JSON.stringify(backupData, null, 2));
+});
+
+app.post("/api/gateway/backup/import", async (req, res) => {
+  try {
+    const { backup } = req.body;
+    if (!backup || typeof backup !== "object") {
+      return res.status(400).json({ success: false, error: "ساختار داده یا فایل بکاپ معتبر نیست" });
+    }
+
+    if (backup.localConfig) storage.localConfig = { ...storage.localConfig, ...backup.localConfig };
+    if (backup.dbConfig) {
+      if (backup.dbConfig.pass === "********") {
+        backup.dbConfig.pass = storage.dbConfig.pass;
+      }
+      storage.dbConfig = { ...storage.dbConfig, ...backup.dbConfig };
+    }
+    if (Array.isArray(backup.keys)) storage.keys = backup.keys;
+    if (Array.isArray(backup.queries)) storage.queries = backup.queries;
+    if (backup.biConfig) storage.biConfig = backup.biConfig;
+
+    saveStorage(storage, true); // Write immediately
+    const connected = await connectToDatabase(true);
+
+    res.json({
+      success: true,
+      dbConnected: connected,
+      message: "تنظیمات با موفقیت از فایل بکاپ بازیابی شد و اتصال دیتابیس تازه‌سازی گردید."
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message || "خطا در پردازش فایل بکاپ" });
+  }
+});
+
+// GitHub Integration Endpoints
+app.get("/api/gateway/github/status", (req, res) => {
+  exec('git remote -v & git log -1 --format="%h - %s (%cr)"', (err, stdout, stderr) => {
+    let repoUrl = "";
+    let lastCommit = "ثبت‌نشده / مخزن محلی";
+    if (!err && stdout) {
+      const lines = stdout.split("\n");
+      const remoteLine = lines.find(l => l.includes("origin"));
+      if (remoteLine) {
+        const parts = remoteLine.split(/\s+/);
+        if (parts[1]) repoUrl = parts[1];
+      }
+      const commitLine = lines.find(l => l.includes("-"));
+      if (commitLine) lastCommit = commitLine.trim();
+    }
+    res.json({
+      success: true,
+      repoUrl: repoUrl || "https://github.com/mohammad7375eh/sayan-gateway-management-panel.git",
+      lastCommit,
+      hasGit: !err
+    });
+  });
+});
+
+app.post("/api/gateway/github/update", (req, res) => {
+  const repoUrl = req.body.repoUrl;
+  console.log(`[GitHub Update] Initiating git update...`);
+
+  const setRemote = repoUrl ? `git remote set-url origin ${repoUrl}` : "git remote -v";
+  const cmd = `${setRemote} & git fetch origin & git reset --hard origin/main & npm run build`;
+
+  exec(cmd, { timeout: 120000 }, (error, stdout, stderr) => {
+    if (error) {
+      console.error("[GitHub Update Failed]:", stderr || error.message);
+      return res.status(500).json({
+        success: false,
+        error: error.message,
+        details: stderr || stdout
+      });
+    }
+
+    res.json({
+      success: true,
+      output: stdout,
+      message: "پروژه با موفقیت از گیت‌هاب بروزرسانی و کامپایل شد. سرور در حال ریستارت است..."
+    });
+
+    setTimeout(() => {
+      exec("pm2 restart sayan-api || pm2 restart all", () => {
+        process.exit(0);
+      });
+    }, 1500);
+  });
+});
+
+app.post("/api/gateway/github/install", (req, res) => {
+  const { repoUrl } = req.body;
+  if (!repoUrl) {
+    return res.status(400).json({ success: false, error: "آدرس مخزن گیت‌هاب وارد نشده است." });
+  }
+
+  const cmd = `git remote remove origin 2>nul & git remote add origin ${repoUrl} & git fetch origin & git checkout -b main origin/main 2>nul || git checkout main & npm run build`;
+
+  exec(cmd, { timeout: 120000 }, (error, stdout, stderr) => {
+    if (error) {
+      return res.status(500).json({ success: false, error: error.message, details: stderr || stdout });
+    }
+    res.json({
+      success: true,
+      output: stdout,
+      message: `مخزن گیت‌هاب (${repoUrl}) با موفقیت نصب و متصل شد.`
+    });
+  });
+});
+
+app.post("/api/gateway/github/uninstall", (req, res) => {
+  exec("git remote remove origin", (err, stdout, stderr) => {
+    res.json({
+      success: true,
+      message: "ارتباط با مخزن گیت‌هاب آن‌اینستال و قطع شد."
+    });
   });
 });
 
@@ -346,9 +678,10 @@ app.post("/api/gateway/config", async (req, res) => {
   res.json({
     success: true,
     dbConnected: connected,
+    dbError: lastDbError,
     message: connected 
       ? "اتصال به پایگاه داده سایان با موفقیت برقرار شد" 
-      : "تنظیمات ذخیره شد، اما اتصال به SQL Server برقرار نشد (حالت شبیه‌ساز فعال است)"
+      : `تنظیمات ذخیره شد، اما اتصال به SQL Server برقرار نشد: ${lastDbError || "خطای اتصال"}`
   });
 });
 
@@ -779,14 +1112,12 @@ app.get("/api/gateway/reports/:reportKey", async (req, res) => {
 
 // Main Route to test execute queries inside the GUI Console
 async function autoCorrectSayanQuery(sqlQuery: string): Promise<{ query: string; changes: string[] }> {
-  if (!isDbConnected || !sqlPool) return { query: sqlQuery, changes: [] };
+  const pool = await getDbPool();
+  if (!pool || !isDbConnected) return { query: sqlQuery, changes: [] };
 
   try {
-    // 1. Get physical tables from database
-    const tablesResult = await sqlPool.request().query(
-      "SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_TYPE = 'BASE TABLE';"
-    );
-    const dbTables = tablesResult.recordset.map((r: any) => r.TABLE_NAME) as string[];
+    // 1. Get physical tables from cached database tables
+    const dbTables = await getDbTables(pool);
     
     let correctedQuery = sqlQuery;
     const changes: string[] = [];
@@ -1168,19 +1499,15 @@ app.post("/api/gateway/query/test", async (req, res) => {
   }
 
   // 2. Direct MSSQL connection mode
-  // Dynamic reconnect attempt if not active or if direct test is requested
-  if (!isDbConnected || forceRealConnection) {
-    console.log("Direct real Sayan SQL execution requested. Trying to establish connection on-the-fly...");
-    await connectToDatabase();
-  }
+  const pool = await getDbPool(forceRealConnection);
   
-  if (isDbConnected && sqlPool) {
+  if (pool && isDbConnected) {
     try {
       // Auto correct and match tables dynamically
       const correction = await autoCorrectSayanQuery(queryText);
       const finalQuery = correction.query;
 
-      const result = await sqlPool.request().query(finalQuery);
+      const result = await pool.request().query(finalQuery);
       const responseTime = Date.now() - start;
 
       // Log execution
@@ -1257,9 +1584,11 @@ app.post("/api/gateway/query/test", async (req, res) => {
       return res.status(500).json({
         success: false,
         source: "sql-direct",
-        error: "ارتباط زنده با پایگاه داده مایکروسافت SQL سرور برقرار نیست و حالت شبیه‌ساز غیرفعال است.",
+        error: lastDbError 
+          ? `ارتباط زنده با پایگاه داده MS SQL Server برقرار نشد: ${lastDbError}`
+          : "ارتباط زنده با پایگاه داده مایکروسافت SQL سرور برقرار نیست و حالت شبیه‌ساز غیرفعال است.",
         responseTime,
-        hint: "اتصال به شبکه، دیوار آتش (Firewall) پورت ۱۴۳۳، صحت رمز ورود و دسترسی‌های دیتابیس سایان را بررسی کنید."
+        hint: `خطای اتصال به SQL: ${lastDbError || "نامشخص"}. صحت آی‌پی، پورت ۱۴۳۳، نام دیتابیس و کلمه عبور کاربر sa را بررسی کنید.`
       });
     }
 
@@ -1295,17 +1624,19 @@ app.post("/api/gateway/query/test", async (req, res) => {
 
 
 // --- EXTERNAL PLUGGABLE REST APIS FOR THIRD-PARTY APPS ---
-// Route pattern: `/api/external/v1/reports/:reportId` or generic queries with SQL
+// Route patterns supported:
+// 1) `/api/v1/...` (Short URL)
+// 2) `/api/external/v1/...` (Full Gateway URL)
 
 // 0. Base Connectivity Check (No Auth needed) - Use this to test if IP/Port is accessible
-app.get("/api/external/v1/ping", (req, res) => {
+app.get(["/api/external/v1/ping", "/api/v1/ping", "/api/v1", "/api/v1/"], (req, res) => {
   const log: LogEntry = {
     id: `ping-${Date.now()}`,
     timestamp: new Date().toISOString(),
     method: "GET",
     url: req.url,
-    endpoint: "/api/external/v1/ping",
-    ip: req.headers['x-forwarded-for'] || req.socket.remoteAddress || "unknown",
+    endpoint: req.url,
+    ip: String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || "unknown"),
     status: 200,
     responseTime: 0,
     message: "تست اتصال موفقیت‌آمیز (Ping)",
@@ -1318,15 +1649,23 @@ app.get("/api/external/v1/ping", (req, res) => {
   res.json({ 
     success: true, 
     message: "اتصال به پورتال واسط سایان برقرار است",
+    dbConnected: isDbConnected,
     serverTime: new Date().toISOString(),
+    endpoints: [
+      "/api/v1/ping",
+      "/api/v1/query",
+      "/api/v1/customers",
+      "/api/v1/invoices",
+      "/api/v1/goods"
+    ],
     clientIp: String(log.ip)
   });
 });
 
 // 1. Gateway Middleware for All Protected v1 Routes
-app.all("/api/external/v1*", async (req, res, next) => {
-  // Skip ping from auth logic
-  if (req.url.endsWith("/ping")) return next();
+app.all(["/api/external/v1*", "/api/v1*"], async (req, res, next) => {
+  // Skip ping and base path from auth logic
+  if (req.url.endsWith("/ping") || req.url === "/api/v1" || req.url === "/api/v1/") return next();
 
   let providedKey = "";
   // Check Header
@@ -1351,7 +1690,7 @@ app.all("/api/external/v1*", async (req, res, next) => {
     method: req.method,
     url: req.url,
     endpoint: req.originalUrl || req.url,
-    ip: req.headers['x-forwarded-for'] || req.socket.remoteAddress || "unknown",
+    ip: String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || "unknown"),
     status: foundKey ? 200 : 403,
     responseTime: 0,
     message: foundKey 
@@ -1390,7 +1729,7 @@ app.all("/api/external/v1*", async (req, res, next) => {
 });
 
 // Dynamic Query Execution Endpoint
-app.post("/api/external/v1/query", async (req, res) => {
+app.post(["/api/external/v1/query", "/api/v1/query"], async (req, res) => {
   const apiKeyInfo = (req as any).apiKeyInfo as ApiKey;
   
   if (apiKeyInfo.scope === "reports_only") {
@@ -1420,11 +1759,13 @@ app.post("/api/external/v1/query", async (req, res) => {
   }
 
   const start = Date.now();
-  if (isDbConnected && sqlPool) {
+  const pool = await getDbPool();
+
+  if (pool && isDbConnected) {
     try {
       const correction = await autoCorrectSayanQuery(query);
       const finalQuery = correction.query;
-      const result = await sqlPool.request().query(finalQuery);
+      const result = await pool.request().query(finalQuery);
       const responseTime = Date.now() - start;
 
       const newLog: LogEntry = {
@@ -1504,15 +1845,16 @@ app.post("/api/external/v1/query", async (req, res) => {
 });
 
 // REST Endpoints mapping standard report paths
-app.get("/api/external/v1/customers", async (req, res) => {
+app.get(["/api/external/v1/customers", "/api/v1/customers"], async (req, res) => {
   const apiKeyInfo = (req as any).apiKeyInfo as ApiKey;
   const start = Date.now();
+  const pool = await getDbPool();
   
-  if (isDbConnected && sqlPool) {
+  if (pool && isDbConnected) {
     try {
       const query = "SELECT CustomerID, CustomerCode, CustomerName, Phone, Mobile, CurrentBalance FROM tblCustomer WHERE IsActive = 1";
       const correction = await autoCorrectSayanQuery(query);
-      const result = await sqlPool.request().query(correction.query);
+      const result = await pool.request().query(correction.query);
       const responseTime = Date.now() - start;
 
       const newLog: LogEntry = {
@@ -1536,7 +1878,15 @@ app.get("/api/external/v1/customers", async (req, res) => {
         data: result.recordset 
       });
     } catch (err: any) {
-      res.status(500).json({ success: false, error: err.message });
+      // If table doesn't exist, gracefully return fallback with notice
+      res.json({ 
+        success: true, 
+        simulated: true,
+        source: "simulation-fallback",
+        note: `جدول با نام 'tblCustomer' یافت نشد (${err.message}). می‌توانید از /api/v1/query برای کوئری مستقیم روی جداول فیزیکی سایان استفاده کنید.`,
+        count: SIM_CUSTOMERS.length, 
+        data: SIM_CUSTOMERS 
+      });
     }
   } else {
     // Return mock customers
@@ -1544,15 +1894,16 @@ app.get("/api/external/v1/customers", async (req, res) => {
   }
 });
 
-app.get("/api/external/v1/invoices", async (req, res) => {
+app.get(["/api/external/v1/invoices", "/api/v1/invoices"], async (req, res) => {
   const apiKeyInfo = (req as any).apiKeyInfo as ApiKey;
   const start = Date.now();
+  const pool = await getDbPool();
 
-  if (isDbConnected && sqlPool) {
+  if (pool && isDbConnected) {
     try {
       const query = "SELECT F.FactorNo, F.FactorDate, C.CustomerName, F.TotalPrice, F.FinalPrice FROM tblFactor F LEFT JOIN tblCustomer C ON F.CustomerID = C.CustomerID WHERE F.FactorType = 1 ORDER BY F.FactorDate DESC";
       const correction = await autoCorrectSayanQuery(query);
-      const result = await sqlPool.request().query(correction.query);
+      const result = await pool.request().query(correction.query);
       const responseTime = Date.now() - start;
 
       const newLog: LogEntry = {
@@ -1576,21 +1927,29 @@ app.get("/api/external/v1/invoices", async (req, res) => {
         data: result.recordset 
       });
     } catch (err: any) {
-      res.status(500).json({ success: false, error: err.message });
+      res.json({ 
+        success: true, 
+        simulated: true,
+        source: "simulation-fallback",
+        note: `جدول فاکتور اختصاصی سایان باید مستقیماً با /api/v1/query فراخوانی شود (${err.message})`,
+        count: SIM_INVOICES.length, 
+        data: SIM_INVOICES 
+      });
     }
   } else {
     res.json({ success: true, count: SIM_INVOICES.length, data: SIM_INVOICES, simulated: true });
   }
 });
 
-app.get("/api/external/v1/goods", async (req, res) => {
+app.get(["/api/external/v1/goods", "/api/v1/goods"], async (req, res) => {
   const apiKeyInfo = (req as any).apiKeyInfo as ApiKey;
+  const pool = await getDbPool();
   
-  if (isDbConnected && sqlPool) {
+  if (pool && isDbConnected) {
     try {
       const query = "SELECT G.GoodsCode, G.GoodsName, G.SalePrice, S.StockCount FROM tblGoods G LEFT JOIN tblStock S ON G.GoodsID = S.GoodsID";
       const correction = await autoCorrectSayanQuery(query);
-      const result = await sqlPool.request().query(correction.query);
+      const result = await pool.request().query(correction.query);
       res.json({ 
         success: true, 
         count: result.recordset.length, 
@@ -1598,7 +1957,14 @@ app.get("/api/external/v1/goods", async (req, res) => {
         data: result.recordset 
       });
     } catch (err: any) {
-      res.status(500).json({ success: false, error: err.message });
+      res.json({ 
+        success: true, 
+        simulated: true,
+        source: "simulation-fallback",
+        note: `جدول کالا و انبارداری اختصاصی سایان باید مستقیماً با /api/v1/query فراخوانی شود (${err.message})`,
+        count: SIM_GOODS.length, 
+        data: SIM_GOODS 
+      });
     }
   } else {
     res.json({ success: true, count: SIM_GOODS.length, data: SIM_GOODS, simulated: true });

@@ -12,6 +12,7 @@ import {
   Clock, 
   Plus, 
   Trash2, 
+  Save,
   Copy, 
   Check, 
   Shield, 
@@ -27,7 +28,15 @@ import {
   TrendingUp,
   Cpu,
   Download,
-  BookOpen
+  BookOpen,
+  Github,
+  Upload,
+  RotateCcw,
+  Power,
+  FileJson,
+  Wrench,
+  GitPullRequest,
+  Bot
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { 
@@ -41,7 +50,27 @@ import {
 
 export default function App() {
   // Navigation State
-  const [activeTab, setActiveTab ] = useState<"dashboard" | "keys" | "playground" | "config" | "installer" | "api-docs">("dashboard");
+  const [activeTab, setActiveTab] = useState<"manager-bot" | "dashboard" | "keys" | "playground" | "config" | "github" | "maintenance" | "installer" | "api-docs">("manager-bot");
+  const [managerSubTab, setManagerSubTab] = useState<"github" | "backup" | "pool" | "restart" | "bat">("github");
+
+  // GitHub Management State
+  const [githubRepoUrl, setGithubRepoUrl] = useState("https://github.com/mohammad7375eh/sayan-gateway-management-panel.git");
+  const [githubStatus, setGithubStatus] = useState<{
+    success: boolean;
+    repoUrl: string;
+    lastCommit: string;
+    hasGit: boolean;
+  } | null>(null);
+  const [githubLoading, setGithubLoading] = useState(false);
+  const [githubLog, setGithubLog] = useState<string>("");
+
+  // Backup & Maintenance State
+  const [backupJsonText, setBackupJsonText] = useState("");
+  const [restoreLoading, setRestoreLoading] = useState(false);
+  const [restoreMsg, setRestoreMsg] = useState<{ success: boolean; message: string } | null>(null);
+  const [poolResetting, setPoolResetting] = useState(false);
+  const [restarting, setRestarting] = useState(false);
+  const [actionNotify, setActionNotify] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   // State
   const [status, setStatus] = useState<SystemStatus>({
@@ -82,6 +111,7 @@ export default function App() {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
   const [saveStatus, setSaveStatus] = useState<string | null>(null);
+  const [saveErrorMessage, setSaveErrorMessage] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
   // Sayan Live BI Reports Module State
@@ -188,6 +218,7 @@ export default function App() {
         const secs = Math.floor(statusData.uptime % 60);
         setStatus({
           dbConnected: statusData.dbConnected,
+          dbError: statusData.dbError,
           proxyConnected: statusData.proxyConnected,
           uptime: `${hours}h ${mins}m ${secs}s`,
           totalRequests: statusData.totalRequests,
@@ -235,8 +266,161 @@ export default function App() {
     }
   };
 
+  const fetchGithubStatus = async () => {
+    try {
+      const data = await fetchJson("/api/gateway/github/status");
+      if (data) {
+        setGithubStatus(data);
+        if (data.repoUrl) setGithubRepoUrl(data.repoUrl);
+      }
+    } catch (e) {
+      console.error("Failed to fetch github status", e);
+    }
+  };
+
+  const handleResetPool = async () => {
+    setPoolResetting(true);
+    try {
+      const res = await fetch("/api/gateway/pool/reset", { method: "POST" });
+      const data = await res.json();
+      if (data.success) {
+        setActionNotify({ type: 'success', message: data.message });
+        loadAllData();
+      } else {
+        setActionNotify({ type: 'error', message: data.message || "خطا در ریست استخر اتصال" });
+      }
+    } catch (e: any) {
+      setActionNotify({ type: 'error', message: e.message || "ارتباط با سرور برقرار نشد" });
+    } finally {
+      setPoolResetting(false);
+      setTimeout(() => setActionNotify(null), 5000);
+    }
+  };
+
+  const handleRestartServer = async () => {
+    if (!confirm("آیا از ریستارت کامل پروسه و سرویس پل سایان مطمئن هستید؟")) return;
+    setRestarting(true);
+    try {
+      const res = await fetch("/api/gateway/system/restart", { method: "POST" });
+      const data = await res.json();
+      setActionNotify({ type: 'success', message: data.message || "سرویس در حال بازنشانی است..." });
+      setTimeout(() => {
+        loadAllData();
+        setRestarting(false);
+      }, 4000);
+    } catch (e: any) {
+      setActionNotify({ type: 'success', message: "دستور ریستارت ارسال شد. در حال برقراری مجدد ارتباط..." });
+      setTimeout(() => {
+        loadAllData();
+        setRestarting(false);
+      }, 4000);
+    }
+  };
+
+  const handleExportBackup = () => {
+    window.open("/api/gateway/backup/export", "_blank");
+  };
+
+  const handleImportBackup = async (backupDataObj?: any) => {
+    setRestoreLoading(true);
+    setRestoreMsg(null);
+    try {
+      let payload = backupDataObj;
+      if (!payload) {
+        if (!backupJsonText.trim()) {
+          setRestoreMsg({ success: false, message: "لطفاً محتوای JSON بکاپ را وارد کنید یا فایل آن را آپلود نمایید." });
+          setRestoreLoading(false);
+          return;
+        }
+        payload = JSON.parse(backupJsonText);
+      }
+
+      const res = await fetch("/api/gateway/backup/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ backup: payload })
+      });
+      const data = await res.json();
+      if (data.success) {
+        setRestoreMsg({ success: true, message: data.message });
+        setBackupJsonText("");
+        loadAllData();
+      } else {
+        setRestoreMsg({ success: false, message: data.error || "بازگردانی تنظیمات با خطا مواجه شد." });
+      }
+    } catch (err: any) {
+      setRestoreMsg({ success: false, message: `ساختار داده‌های فایل بکاپ معتبر نیست: ${err.message}` });
+    } finally {
+      setRestoreLoading(false);
+    }
+  };
+
+  const handleGithubUpdate = async () => {
+    if (!confirm("آیا مایل به دریافت آخرین تغییرات سورس‌کد از گیت‌هاب و بیلد مجدد پروژه هستید؟")) return;
+    setGithubLoading(true);
+    setGithubLog("در حال برقراری ارتباط با گیت‌هاب و دریافت آخرین تغییرات کدهای نرم‌افزار...");
+    try {
+      const res = await fetch("/api/gateway/github/update", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ repoUrl: githubRepoUrl })
+      });
+      const data = await res.json();
+      if (data.success) {
+        setGithubLog(`[موفقیت‌آمیز] ${data.message}\n\nخروجی بیلد سرور:\n${data.output || 'بدون لاگ اضافی'}`);
+        setTimeout(() => loadAllData(), 3000);
+      } else {
+        setGithubLog(`[خطا] ${data.error || 'بروزرسانی از گیت‌هاب با خطا مواجه گردید.'}\n\nجزئیات:\n${data.details || ''}`);
+      }
+    } catch (err: any) {
+      setGithubLog(`[خطای ارتباط] ${err.message}`);
+    } finally {
+      setGithubLoading(false);
+    }
+  };
+
+  const handleGithubInstall = async () => {
+    if (!githubRepoUrl.trim()) return;
+    setGithubLoading(true);
+    setGithubLog(`در حال اتصال و نصب از مخزن: ${githubRepoUrl}...`);
+    try {
+      const res = await fetch("/api/gateway/github/install", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ repoUrl: githubRepoUrl })
+      });
+      const data = await res.json();
+      if (data.success) {
+        setGithubLog(`[نصب موفق] ${data.message}\n\n${data.output || ''}`);
+        fetchGithubStatus();
+      } else {
+        setGithubLog(`[خطای نصب] ${data.error || 'اتصال به مخزن جدید برقرار نشد.'}\n${data.details || ''}`);
+      }
+    } catch (err: any) {
+      setGithubLog(`[خطای ارتباط] ${err.message}`);
+    } finally {
+      setGithubLoading(false);
+    }
+  };
+
+  const handleGithubUninstall = async () => {
+    if (!confirm("آیا از آن‌اینستال و قطع ارتباط با مخزن گیت‌هاب اطمینان دارید؟")) return;
+    setGithubLoading(true);
+    try {
+      const res = await fetch("/api/gateway/github/uninstall", { method: "POST" });
+      const data = await res.json();
+      setGithubLog(data.message);
+      fetchGithubStatus();
+    } catch (e: any) {
+      setGithubLog(e.message);
+    } finally {
+      setGithubLoading(false);
+    }
+  };
+
   useEffect(() => {
     loadAllData();
+    fetchGithubStatus();
     // Auto refresh status every 15 seconds
     const interval = setInterval(loadAllData, 15000);
     return () => clearInterval(interval);
@@ -245,6 +429,7 @@ export default function App() {
   const handleSaveConfigs = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaveStatus("saving");
+    setSaveErrorMessage(null);
     try {
       const res = await fetch("/api/gateway/config", {
         method: "POST",
@@ -253,15 +438,19 @@ export default function App() {
       });
       
       const resData = await res.json();
-      if (resData.success) {
+      if (resData.success && resData.dbConnected) {
         setSaveStatus("success");
+        setSaveErrorMessage(null);
         setTimeout(() => setSaveStatus(null), 4000);
         loadAllData();
       } else {
         setSaveStatus("error");
+        setSaveErrorMessage(resData.dbError || resData.message || "اتصال برقرار نشد");
+        loadAllData();
       }
-    } catch (err) {
+    } catch (err: any) {
       setSaveStatus("error");
+      setSaveErrorMessage(err.message || "خطا در برقراری ارتباط با سرور");
     }
   };
 
@@ -439,7 +628,27 @@ export default function App() {
           </div>
 
           {/* Quick Connection Badges and Refresh */}
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <button 
+              onClick={handleResetPool} 
+              disabled={poolResetting}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-600/10 hover:bg-blue-600/20 text-blue-400 border border-blue-500/30 rounded text-xs transition duration-150 font-medium cursor-pointer"
+              title="ریست اتصالات دیتابیس (رفع فوری تاخیر و کندی)"
+            >
+              <RotateCcw className={`w-3.5 h-3.5 ${poolResetting ? 'animate-spin' : ''}`} />
+              <span>ریست استخر SQL</span>
+            </button>
+
+            <button 
+              onClick={handleRestartServer} 
+              disabled={restarting}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/30 rounded text-xs transition duration-150 font-medium cursor-pointer"
+              title="ریستارت کامل سرویس و پروسه PM2"
+            >
+              <Power className={`w-3.5 h-3.5 ${restarting ? 'animate-spin' : ''}`} />
+              <span>ریستارت سرویس</span>
+            </button>
+
             <button 
               onClick={loadAllData} 
               disabled={refreshing}
@@ -456,7 +665,7 @@ export default function App() {
                 : 'bg-amber-500/10 border-amber-500/20 text-amber-300'
             }`}>
               <Database className="w-3.5 h-3.5" />
-              <span>SQL: {status.dbConnected ? 'متصل' : 'شبیه‌ساز فعال'}</span>
+              <span>SQL: {status.dbConnected ? 'متصل (زنده)' : 'شبیه‌ساز فعال'}</span>
               <span className={`w-1.5 h-1.5 rounded-full ${status.dbConnected ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
             </div>
 
@@ -469,8 +678,40 @@ export default function App() {
           </div>
         </header>
 
+        {/* Global Notification Banner */}
+        {actionNotify && (
+          <motion.div
+            initial={{ opacity: 0, y: -10 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0 }}
+            className={`mb-4 p-3 rounded-lg border text-xs flex items-center justify-between ${
+              actionNotify.type === 'success'
+                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                : 'bg-red-500/10 border-red-500/30 text-red-300'
+            }`}
+          >
+            <div className="flex items-center gap-2 font-medium">
+              {actionNotify.type === 'success' ? <CheckCircle2 className="w-4 h-4 text-emerald-400" /> : <AlertCircle className="w-4 h-4 text-red-400" />}
+              <span>{actionNotify.message}</span>
+            </div>
+            <button onClick={() => setActionNotify(null)} className="text-zinc-400 hover:text-white px-2 py-0.5 text-sm">&times;</button>
+          </motion.div>
+        )}
+
         {/* Tab Navigation Menu */}
         <nav className="flex flex-wrap gap-1.5 border-b border-[#27272a] pb-3 mb-6">
+          <button
+            onClick={() => setActiveTab("manager-bot")}
+            className={`flex items-center gap-2 px-4 py-2 rounded-md text-xs font-bold transition duration-150 cursor-pointer ${
+              activeTab === "manager-bot"
+                ? "bg-gradient-to-r from-purple-600 to-indigo-600 text-white border border-purple-500/50 shadow-md"
+                : "bg-purple-950/40 text-purple-300 hover:bg-purple-900/50 border border-purple-500/30"
+            }`}
+          >
+            <Bot className="w-4 h-4 text-purple-300 animate-pulse" />
+            <span>🤖 منیجر بات (Manager Bot)</span>
+          </button>
+
           <button
             onClick={() => setActiveTab("dashboard")}
             className={`flex items-center gap-2 px-4 py-2 rounded-md text-xs font-medium transition duration-150 cursor-pointer ${
@@ -520,6 +761,30 @@ export default function App() {
           </button>
 
           <button
+            onClick={() => setActiveTab("github")}
+            className={`flex items-center gap-2 px-4 py-2 rounded-md text-xs font-medium transition duration-150 cursor-pointer ${
+              activeTab === "github"
+                ? "bg-[#27272a] text-purple-400 border border-purple-500/30 shadow-sm"
+                : "text-purple-400 hover:bg-purple-950/20"
+            }`}
+          >
+            <Github className="w-3.5 h-3.5" />
+            <span>آپدیت و مدیریت گیت‌هاب</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab("maintenance")}
+            className={`flex items-center gap-2 px-4 py-2 rounded-md text-xs font-medium transition duration-150 cursor-pointer ${
+              activeTab === "maintenance"
+                ? "bg-[#27272a] text-amber-400 border border-amber-500/30 shadow-sm"
+                : "text-amber-400 hover:bg-amber-950/20"
+            }`}
+          >
+            <Wrench className="w-3.5 h-3.5" />
+            <span>بکاپ، بازگردانی و بهینه‌سازی</span>
+          </button>
+
+          <button
             onClick={() => setActiveTab("installer")}
             className={`flex items-center gap-2 px-4 py-2 rounded-md text-xs font-medium transition duration-150 cursor-pointer ${
               activeTab === "installer"
@@ -547,6 +812,470 @@ export default function App() {
         {/* Outer Tab Container with Animations */}
         <div className="relative">
           <AnimatePresence mode="wait">
+
+            {/* ======= TAB 0: MANAGER BOT (🤖 منیجر بات) ======= */}
+            {activeTab === "manager-bot" && (
+              <motion.div
+                key="manager-bot"
+                initial={{ opacity: 0, y: 15 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -15 }}
+                transition={{ duration: 0.2 }}
+                className="space-y-6 text-xs"
+              >
+                {/* Manager Bot Header */}
+                <div className="bg-gradient-to-r from-purple-900/30 via-indigo-900/20 to-[#18181b] border border-purple-500/30 rounded-xl p-6 shadow-md relative overflow-hidden">
+                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 relative z-10">
+                    <div className="flex items-center gap-4">
+                      <div className="w-12 h-12 rounded-xl bg-purple-600/20 border border-purple-500/40 flex items-center justify-center text-purple-300 shadow-inner">
+                        <Bot className="w-7 h-7" />
+                      </div>
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className="bg-purple-500/20 text-purple-300 border border-purple-500/30 text-[10px] px-2.5 py-0.5 rounded font-bold uppercase tracking-wider">
+                            🤖 منیجر بات زنده (Sayan Manager Bot)
+                          </span>
+                          <span className="bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 text-[10px] px-2 py-0.5 rounded font-mono">
+                            نسخه فعال سرور
+                          </span>
+                        </div>
+                        <h2 className="text-lg font-bold text-white mt-1">
+                          ربات و کنترل‌پنل مدیریت خودکار واسط سایان
+                        </h2>
+                        <p className="text-[11px] text-zinc-300 mt-0.5">
+                          مدیریت گیت‌هاب (نصب، انیستال، آپدیت)، پشتیبان‌گیری و بازگردانی تنظیمات، رفع کندی دیتابیس و ریستارت سرور
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        onClick={handleResetPool}
+                        disabled={poolResetting}
+                        className="px-3 py-2 bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/40 rounded text-xs transition cursor-pointer flex items-center gap-1.5 font-medium"
+                      >
+                        <RotateCcw className={`w-3.5 h-3.5 ${poolResetting ? 'animate-spin' : ''}`} />
+                        <span>ریست استخر SQL</span>
+                      </button>
+                      <button
+                        onClick={handleRestartServer}
+                        disabled={restarting}
+                        className="px-3 py-2 bg-red-500/20 hover:bg-red-500/30 text-red-300 border border-red-500/40 rounded text-xs transition cursor-pointer flex items-center gap-1.5 font-medium"
+                      >
+                        <Power className={`w-3.5 h-3.5 ${restarting ? 'animate-spin' : ''}`} />
+                        <span>ریستارت سرویس</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Sub-tab Navigation within Manager Bot */}
+                <div className="flex flex-wrap gap-2 border-b border-[#27272a] pb-3">
+                  <button
+                    onClick={() => setManagerSubTab("github")}
+                    className={`flex items-center gap-2 px-4 py-2 rounded-lg font-semibold text-xs transition cursor-pointer ${
+                      managerSubTab === "github"
+                        ? "bg-purple-600 text-white shadow-md"
+                        : "bg-[#18181b] text-purple-300 hover:bg-[#27272a] border border-[#27272a]"
+                    }`}
+                  >
+                    <Github className="w-4 h-4" />
+                    <span>۱. نصب، انیستال و آپدیت از گیت‌هاب</span>
+                  </button>
+
+                  <button
+                    onClick={() => setManagerSubTab("backup")}
+                    className={`flex items-center gap-2 px-4 py-2 rounded-lg font-semibold text-xs transition cursor-pointer ${
+                      managerSubTab === "backup"
+                        ? "bg-amber-600 text-white shadow-md"
+                        : "bg-[#18181b] text-amber-300 hover:bg-[#27272a] border border-[#27272a]"
+                    }`}
+                  >
+                    <FileJson className="w-4 h-4" />
+                    <span>۲. بکاپ و بازگردانی تنظیمات</span>
+                  </button>
+
+                  <button
+                    onClick={() => setManagerSubTab("pool")}
+                    className={`flex items-center gap-2 px-4 py-2 rounded-lg font-semibold text-xs transition cursor-pointer ${
+                      managerSubTab === "pool"
+                        ? "bg-emerald-600 text-white shadow-md"
+                        : "bg-[#18181b] text-emerald-300 hover:bg-[#27272a] border border-[#27272a]"
+                    }`}
+                  >
+                    <Activity className="w-4 h-4" />
+                    <span>۳. تست پینگ، رفع کندی و ریست استخر</span>
+                  </button>
+
+                  <button
+                    onClick={() => setManagerSubTab("restart")}
+                    className={`flex items-center gap-2 px-4 py-2 rounded-lg font-semibold text-xs transition cursor-pointer ${
+                      managerSubTab === "restart"
+                        ? "bg-rose-600 text-white shadow-md"
+                        : "bg-[#18181b] text-rose-300 hover:bg-[#27272a] border border-[#27272a]"
+                    }`}
+                  >
+                    <Power className="w-4 h-4" />
+                    <span>۴. ریستارت کامل پروسه و سرور</span>
+                  </button>
+
+                  <button
+                    onClick={() => setManagerSubTab("bat")}
+                    className={`flex items-center gap-2 px-4 py-2 rounded-lg font-semibold text-xs transition cursor-pointer ${
+                      managerSubTab === "bat"
+                        ? "bg-cyan-600 text-white shadow-md"
+                        : "bg-[#18181b] text-cyan-300 hover:bg-[#27272a] border border-[#27272a]"
+                    }`}
+                  >
+                    <Terminal className="w-4 h-4" />
+                    <span>۵. فایل منوی ویندوز (manager-bot.bat)</span>
+                  </button>
+                </div>
+
+                {/* Sub-tab 1: GitHub */}
+                {managerSubTab === "github" && (
+                  <div className="bg-[#18181b] border border-[#27272a] rounded-xl p-5 space-y-4">
+                    <div className="flex items-center justify-between border-b border-[#27272a] pb-3">
+                      <h3 className="font-bold text-white text-xs flex items-center gap-2">
+                        <Github className="w-4 h-4 text-purple-400" />
+                        <span>مدیریت مخزن گیت‌هاب (امکان نصب، انیستال و آپدیت با آدرس دلخواه)</span>
+                      </h3>
+                      <button
+                        onClick={fetchGithubStatus}
+                        className="px-2.5 py-1 bg-[#27272a] hover:bg-[#09090b] text-purple-300 rounded border border-[#27272a] text-[11px] flex items-center gap-1 cursor-pointer"
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        <span>بررسی وضعیت گیت</span>
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 bg-[#09090b] p-4 rounded-lg border border-[#27272a]">
+                      <div>
+                        <span className="text-[#71717a] block text-[10px] mb-1 font-mono">CURRENT REPOSITORY URL</span>
+                        <p className="font-mono text-purple-300 text-xs truncate dir-ltr text-right">
+                          {githubStatus?.repoUrl || githubRepoUrl}
+                        </p>
+                      </div>
+                      <div>
+                        <span className="text-[#71717a] block text-[10px] mb-1 font-mono">LAST COMMIT</span>
+                        <p className="font-mono text-emerald-400 text-xs truncate dir-ltr text-right">
+                          {githubStatus?.lastCommit || "در حال دریافت..."}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="space-y-3 pt-2">
+                      <label className="block text-xs font-semibold text-white">آدرس مخزن گیت‌هاب جهت نصب یا آپدیت (GitHub Repository URL):</label>
+                      <input
+                        type="text"
+                        value={githubRepoUrl}
+                        onChange={(e) => setGithubRepoUrl(e.target.value)}
+                        placeholder="https://github.com/mohammad7375eh/sayan-gateway-management-panel.git"
+                        className="w-full bg-[#09090b] border border-[#27272a] rounded px-3 py-2 text-white font-mono text-xs focus:outline-none focus:border-purple-500 dir-ltr text-left"
+                      />
+
+                      <div className="flex flex-wrap gap-2.5 pt-2">
+                        <button
+                          onClick={handleGithubUpdate}
+                          disabled={githubLoading}
+                          className="flex items-center gap-2 px-4 py-2 bg-purple-600 hover:bg-purple-500 text-white rounded font-medium text-xs shadow transition cursor-pointer disabled:opacity-50"
+                        >
+                          <GitPullRequest className={`w-4 h-4 ${githubLoading ? 'animate-spin' : ''}`} />
+                          <span>دریافت آپدیت و کامپایل خودکار (Git Pull & Build)</span>
+                        </button>
+
+                        <button
+                          onClick={handleGithubInstall}
+                          disabled={githubLoading}
+                          className="flex items-center gap-2 px-4 py-2 bg-[#27272a] hover:bg-[#18181b] text-purple-300 border border-purple-500/30 rounded font-medium text-xs transition cursor-pointer disabled:opacity-50"
+                        >
+                          <Plus className="w-4 h-4" />
+                          <span>نصب و اتصال مخزن جدید</span>
+                        </button>
+
+                        <button
+                          onClick={handleGithubUninstall}
+                          disabled={githubLoading}
+                          className="flex items-center gap-2 px-3 py-2 bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/20 rounded font-medium text-xs transition cursor-pointer disabled:opacity-50"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                          <span>قطع اتصال و حذف نصب (Uninstall)</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {githubLog && (
+                      <div className="mt-4 space-y-2">
+                        <span className="text-xs font-semibold text-purple-400 flex items-center gap-1.5">
+                          <Terminal className="w-3.5 h-3.5" />
+                          <span>خروجی ترمینال عملیات گیت‌هاب:</span>
+                        </span>
+                        <pre className="p-3 bg-[#09090b] border border-[#27272a] rounded-lg text-emerald-400 font-mono text-[11px] whitespace-pre-wrap max-h-60 overflow-y-auto dir-ltr text-left">
+                          {githubLog}
+                        </pre>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Sub-tab 2: Backup */}
+                {managerSubTab === "backup" && (
+                  <div className="bg-[#18181b] border border-[#27272a] rounded-xl p-5 space-y-4">
+                    <div className="border-b border-[#27272a] pb-3">
+                      <h3 className="font-bold text-white text-xs flex items-center gap-2">
+                        <FileJson className="w-4 h-4 text-amber-400" />
+                        <span>پشتیبان‌گیری و بازگردانی تنظیمات کامل سیستم (Backup & Restore)</span>
+                      </h3>
+                      <p className="text-[11px] text-[#a1a1aa] mt-0.5">
+                        استخراج کامل اطلاعات سرور، کلیدهای API و گزارش‌ها جهت بازگردانی پس از نصب مجدد
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                      <div className="bg-[#09090b] border border-[#27272a] rounded-xl p-4 space-y-3 flex flex-col justify-between">
+                        <div className="space-y-2">
+                          <h4 className="text-xs font-bold text-white flex items-center gap-2">
+                            <Download className="w-4 h-4 text-amber-400" />
+                            <span>دانلود بکاپ کامل تنظیمات</span>
+                          </h4>
+                          <p className="text-[#a1a1aa] text-[11px] leading-relaxed">
+                            دانلود یک فایل JSON شامل کلیدهای API، تنظیمات اتصال دیتابیس سایان و کوئری‌های ذخیره‌شده.
+                          </p>
+                        </div>
+                        <button
+                          onClick={handleExportBackup}
+                          className="w-full py-2.5 bg-amber-500 hover:bg-amber-400 text-black font-bold rounded flex items-center justify-center gap-2 transition cursor-pointer"
+                        >
+                          <Download className="w-4 h-4" />
+                          <span>دانلود فایل بکاپ (JSON Export)</span>
+                        </button>
+                      </div>
+
+                      <div className="bg-[#09090b] border border-[#27272a] rounded-xl p-4 space-y-3">
+                        <h4 className="text-xs font-bold text-white flex items-center gap-2">
+                          <Upload className="w-4 h-4 text-blue-400" />
+                          <span>بازگردانی تنظیمات از بکاپ</span>
+                        </h4>
+                        <div className="space-y-2">
+                          <input
+                            type="file"
+                            accept=".json"
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              if (file) {
+                                const reader = new FileReader();
+                                reader.onload = (evt) => {
+                                  try {
+                                    const parsed = JSON.parse(evt.target?.result as string);
+                                    handleImportBackup(parsed);
+                                  } catch (err: any) {
+                                    setRestoreMsg({ success: false, message: "فایل انتخاب شده JSON معتبر نیست." });
+                                  }
+                                };
+                                reader.readAsText(file);
+                              }
+                            }}
+                            className="block w-full text-xs text-zinc-400 file:mr-4 file:py-1.5 file:px-3 file:rounded file:border-0 file:text-xs file:font-semibold file:bg-blue-600 file:text-white hover:file:bg-blue-500 cursor-pointer"
+                          />
+                          <textarea
+                            rows={3}
+                            value={backupJsonText}
+                            onChange={(e) => setBackupJsonText(e.target.value)}
+                            placeholder="یا کد JSON بکاپ را اینجا Paste کنید..."
+                            className="w-full bg-[#18181b] border border-[#27272a] rounded p-2 text-white font-mono text-[10px] focus:outline-none focus:border-blue-500 dir-ltr text-left"
+                          />
+                          <button
+                            onClick={() => handleImportBackup()}
+                            disabled={restoreLoading}
+                            className="w-full py-2 bg-blue-600 hover:bg-blue-500 text-white font-medium rounded flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-50 text-xs"
+                          >
+                            <Upload className={`w-3.5 h-3.5 ${restoreLoading ? 'animate-spin' : ''}`} />
+                            <span>بازگردانی داده‌های بکاپ</span>
+                          </button>
+                          {restoreMsg && (
+                            <div className={`p-2 rounded text-[11px] font-medium ${restoreMsg.success ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20' : 'bg-red-500/10 text-red-400 border border-red-500/20'}`}>
+                              {restoreMsg.message}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Sub-tab 3: Connection Pool & Ping */}
+                {managerSubTab === "pool" && (
+                  <div className="bg-[#18181b] border border-[#27272a] rounded-xl p-5 space-y-4">
+                    <div className="border-b border-[#27272a] pb-3">
+                      <h3 className="font-bold text-white text-xs flex items-center gap-2">
+                        <Activity className="w-4 h-4 text-emerald-400" />
+                        <span>سیستم هوشمند حذف تاخیر پینگ و بازسازی استخر دیتابیس (Latency & Pool Fix)</span>
+                      </h3>
+                      <p className="text-[11px] text-[#a1a1aa] mt-0.5">
+                        بررسی مکانیسم‌های فعال نگه داشتن دیتابیس بدون افت پینگ یا قطعی سوکت
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
+                      <div className="bg-[#09090b] p-3.5 rounded-lg border border-[#27272a] space-y-1">
+                        <span className="text-[10px] text-zinc-400 block font-mono">CONNECTION POOL</span>
+                        <span className="text-emerald-400 font-bold text-xs flex items-center gap-1">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>استخر دائمی Global</span>
+                        </span>
+                        <p className="text-[10px] text-zinc-500">حذف زمان ساخت مجدد اتصال (۱.۸ ثانیه)</p>
+                      </div>
+
+                      <div className="bg-[#09090b] p-3.5 rounded-lg border border-[#27272a] space-y-1">
+                        <span className="text-[10px] text-zinc-400 block font-mono">KEEP-ALIVE HEARTBEAT</span>
+                        <span className="text-emerald-400 font-bold text-xs flex items-center gap-1">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>پینگ هر ۳۰ ثانیه</span>
+                        </span>
+                        <p className="text-[10px] text-zinc-500">جلوگیری از قطع اتصالات بایت‌های بی‌پاسخ</p>
+                      </div>
+
+                      <div className="bg-[#09090b] p-3.5 rounded-lg border border-[#27272a] space-y-1">
+                        <span className="text-[10px] text-zinc-400 block font-mono">NON-BLOCKING FILE I/O</span>
+                        <span className="text-emerald-400 font-bold text-xs flex items-center gap-1">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>ذخیره‌سازی غیرهمگام</span>
+                        </span>
+                        <p className="text-[10px] text-zinc-500">عدم قفل شدن Event Loop در زیربار</p>
+                      </div>
+
+                      <div className="bg-[#09090b] p-3.5 rounded-lg border border-[#27272a] space-y-1">
+                        <span className="text-[10px] text-zinc-400 block font-mono">SCHEMA CACHE</span>
+                        <span className="text-emerald-400 font-bold text-xs flex items-center gap-1">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>کش جداول فیزیکی</span>
+                        </span>
+                        <p className="text-[10px] text-zinc-500">سرعت فوق‌العاده در اصلاح کوئری‌ها</p>
+                      </div>
+                    </div>
+
+                    <div className="pt-2 flex items-center justify-between bg-[#09090b] p-4 rounded-lg border border-[#27272a]">
+                      <div>
+                        <h4 className="font-bold text-white text-xs">ریست فوری استخر اتصالات SQL</h4>
+                        <p className="text-[11px] text-[#a1a1aa] mt-0.5">در صورت مشاهده تاخیر در شبکه یا تغییر ساختار دیتابیس، استخر را با یک کلیک بازسازی کنید.</p>
+                      </div>
+                      <button
+                        onClick={handleResetPool}
+                        disabled={poolResetting}
+                        className="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded font-medium text-xs flex items-center gap-2 transition cursor-pointer disabled:opacity-50 shrink-0"
+                      >
+                        <RotateCcw className={`w-4 h-4 ${poolResetting ? 'animate-spin' : ''}`} />
+                        <span>بازسازی و ریست فوری استخر اتصال</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Sub-tab 4: Server Restart */}
+                {managerSubTab === "restart" && (
+                  <div className="bg-[#18181b] border border-[#27272a] rounded-xl p-5 space-y-4">
+                    <div className="border-b border-[#27272a] pb-3">
+                      <h3 className="font-bold text-white text-xs flex items-center gap-2">
+                        <Power className="w-4 h-4 text-rose-400" />
+                        <span>ریستارت کامل پروسه سرور واسط (Server Restart)</span>
+                      </h3>
+                      <p className="text-[11px] text-[#a1a1aa] mt-0.5">
+                        بازنشانی کامل حافظه موقت (RAM)، بارگذاری مجدد فایل کدرها و پاکسازی پروسس‌های معلق در PM2
+                      </p>
+                    </div>
+
+                    <div className="bg-[#09090b] border border-rose-500/20 p-5 rounded-xl space-y-3">
+                      <div className="flex items-center gap-3">
+                        <div className="w-10 h-10 rounded-lg bg-rose-500/10 border border-rose-500/30 flex items-center justify-center text-rose-400">
+                          <Power className="w-5 h-5" />
+                        </div>
+                        <div>
+                          <h4 className="font-bold text-white text-xs">راه اندازی مجدد پروسه sayan-api در PM2</h4>
+                          <p className="text-[11px] text-[#a1a1aa] mt-0.5">
+                            سرویس ظرف ۱ ثانیه به صورت بی‌صدا مجدداً راه‌اندازی شده و تمامی اتصالات تازه‌سازی می‌شوند.
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="pt-2 flex justify-end">
+                        <button
+                          onClick={handleRestartServer}
+                          disabled={restarting}
+                          className="px-5 py-2.5 bg-rose-600 hover:bg-rose-500 text-white rounded-lg font-bold text-xs flex items-center gap-2 transition cursor-pointer disabled:opacity-50 shadow-md"
+                        >
+                          <Power className={`w-4 h-4 ${restarting ? 'animate-spin' : ''}`} />
+                          <span>تایید و اجرای ریستارت سرویس</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Sub-tab 5: Windows Batch Bot File */}
+                {managerSubTab === "bat" && (
+                  <div className="bg-[#18181b] border border-[#27272a] rounded-xl p-5 space-y-4">
+                    <div className="border-b border-[#27272a] pb-3 flex flex-col md:flex-row md:items-center justify-between gap-3">
+                      <div>
+                        <h3 className="font-bold text-white text-xs flex items-center gap-2">
+                          <Terminal className="w-4 h-4 text-cyan-400" />
+                          <span>فایل اجرای دابل‌کلیک منوی مدیریت ویندوز (manager-bot.bat)</span>
+                        </h3>
+                        <p className="text-[11px] text-[#a1a1aa] mt-0.5">
+                          این فایل در پوشه اصلی پروژه قرار دارد. با دابل‌کلیک روی آن در محیط ویندوز، منوی نصب، انیستال، بکاپ‌گیری و آپدیت باز می‌شود.
+                        </p>
+                      </div>
+                      <a
+                        href="/api/manager/download-bat"
+                        download="manager-bot.bat"
+                        className="px-4 py-2 bg-cyan-600 hover:bg-cyan-500 text-white rounded font-bold text-xs flex items-center gap-2 transition cursor-pointer shrink-0 shadow-md"
+                      >
+                        <Download className="w-4 h-4" />
+                        <span>دانلود مستقیم فایل manager-bot.bat</span>
+                      </a>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div className="bg-[#09090b] border border-[#27272a] rounded-xl p-4 space-y-3">
+                        <h4 className="text-xs font-bold text-cyan-300 flex items-center gap-2">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                          <span>نحوه اجرا در ویندوز (Windows Execution Guide)</span>
+                        </h4>
+                        <ol className="list-decimal list-inside space-y-2 text-[11px] text-zinc-300 leading-relaxed">
+                          <li>به پوشه اصلی پروژه در ویندوز بروید: <code className="bg-[#18181b] px-1.5 py-0.5 rounded text-amber-300 font-mono">C:\sayan-gateway-management-panel</code></li>
+                          <li>روی فایل <strong className="text-white">manager-bot.bat</strong> دابل‌کلیک کنید.</li>
+                          <li>یک پنجره Command Prompt مشکی رنگ با منوی فارسی شکیل باز می‌شود.</li>
+                          <li>شماره گزینه دلخواه (۱ تا ۸) را وارد کنید و Enter بزنید.</li>
+                          <li>موقع <strong className="text-purple-300">آپدیت</strong> و <strong className="text-rose-300">انیستال</strong>، فایل‌ها و تنظیمات به طور <strong className="text-emerald-300">۱۰۰٪ خودکار بکاپ‌گیری</strong> می‌شوند.</li>
+                        </ol>
+                      </div>
+
+                      <div className="bg-[#09090b] border border-[#27272a] rounded-xl p-4 space-y-2">
+                        <h4 className="text-xs font-bold text-zinc-300 flex items-center gap-2">
+                          <Bot className="w-4 h-4 text-purple-400" />
+                          <span>پیش‌نمایش منوی متنی ویندوز (CLI Preview)</span>
+                        </h4>
+                        <pre className="p-3 bg-[#18181b] border border-[#27272a] rounded-lg text-emerald-400 font-mono text-[10px] leading-relaxed overflow-x-auto dir-ltr text-left">
+{`================================================================================
+                    🤖 SAYAN GATEWAY MANAGER BOT (ربات مدیریت سایان)
+================================================================================
+
+  [1] 🚀 نصب و راه‌اندازی اولیه (Install & Setup Port 5000)
+  [2] 🔄 آپدیت مستقیم از گیت‌هاب (GitHub Update) + [بکاپ‌گیری خودکار]
+  [3] 🗑️ آن‌انیستال و حذف سرویس (Uninstall) + [بکاپ‌گیری خودکار]
+  [4] 💾 بکاپ‌گیری دستی از تنظیمات و داده‌ها (Manual Backup)
+  [5] ♻️ بازگردانی آخرین بکاپ (Restore Backup)
+  [6] ⚡ ریستارت سرویس، پاکسازی RAM و کاهش پینگ (Restart & Ping Fix)
+  [7] 📌 تنظیم استارت‌آپ خودکار ویندوز بعد از ریستارت (Windows Auto-Start)
+  [8] 🚪 خروج (Exit)
+
+================================================================================`}
+                        </pre>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </motion.div>
+            )}
             
             {/* ======= TAB 1: DASHBOARD OVERVIEW ======= */}
             {activeTab === "dashboard" && (
@@ -615,13 +1344,19 @@ export default function App() {
                 {!status.dbConnected && (
                   <div className="bg-[#18181b] border border-amber-500/20 rounded-xl p-4 flex items-start gap-3">
                     <AlertCircle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
-                    <div className="text-[11px]">
-                      <h4 className="font-semibold text-amber-400 text-xs">در حال استفاده از کدهای شبیه‌ساز بانک اطلاعاتی سایان</h4>
-                      <p className="text-[#a1a1aa] mt-0.5 leading-relaxed">
-                        همانطور که فرمودید در حال حاضر رمز عبور دیتابیس سایان را ندارید. این پنل به گونه‌ای طراحی شده که 
-                        در نبود اتصال فیزیکی به دیتابیس، کدهای شبیه‌ساز داده‌های استاندارد سایان (مشتریان، فاکتورها، انبارداری) 
-                        را با پاسخ‌های دقیقاً ست شده بازمی‌گردانند. شما به راحتی می‌توانید از برنامه‌های دیگر خود وب‌هوک تستی بزنید. هر زمان کلمه عبور را 
-                        دریافت کردید، از زبانه <strong className="text-amber-200">«تنظیمات سرور»</strong> آن را وارد نمایید تا به دیتابیس مایکروسافت SQL Server به صورت خودکار متصل شود.
+                    <div className="text-[11px] space-y-1.5 flex-1">
+                      <h4 className="font-semibold text-amber-400 text-xs">حالت شبیه‌ساز بانک اطلاعاتی سایان فعال است</h4>
+                      <p className="text-[#a1a1aa] leading-relaxed">
+                        اتصال به پایگاه داده واقعی MS SQL Server در حال حاضر ناموفق است و سیستم داده‌های تستی شبیه‌ساز را برمی‌گرداند.
+                      </p>
+                      {status.dbError && (
+                        <div className="bg-[#09090b] border border-rose-900/40 rounded p-2 text-rose-300 font-mono text-[10.5px] text-left select-all" dir="ltr">
+                          <span className="text-rose-400 font-bold block mb-0.5">علت خطای اتصال به SQL Server:</span>
+                          {status.dbError}
+                        </div>
+                      )}
+                      <p className="text-[#71717a] text-[10.5px]">
+                        برای برقراری اتصال واقعی، اطلاعات سرور و پسورد را در زبانه <strong className="text-amber-200">«تنظیمات سرور»</strong> اصلاح کرده و ذخیره کنید.
                       </p>
                     </div>
                   </div>
@@ -1094,7 +1829,7 @@ export default function App() {
                            }}
                            className="px-4 py-2 bg-rose-600 hover:bg-rose-500 rounded text-[11px] text-white font-bold flex items-center gap-2"
                          >
-                           <Trash className="w-3 h-3" />
+                           <Trash2 className="w-3 h-3" />
                            <span>حذف سفارشی و بازگشت به پیش‌فرض</span>
                          </button>
                        </div>
@@ -2096,9 +2831,14 @@ export default function App() {
                           </span>
                         )}
                         {saveStatus === "error" && (
-                          <span className="text-xs text-rose-450 font-semibold" dir="rtl">
-                            تنظیمات ذخیره شد اما اتصال پایگاه داده خطای پینگ داد (داده شبیه‌ساز مجدداً خودکار فعال شد).
-                          </span>
+                          <div className="text-xs text-rose-450 font-semibold space-y-1" dir="rtl">
+                            <div>تنظیمات ذخیره شد اما اتصال پایگاه داده خطای پینگ داد (داده شبیه‌ساز مجدداً خودکار فعال شد):</div>
+                            {saveErrorMessage && (
+                              <div className="font-mono text-[11px] text-rose-300 bg-rose-950/30 p-1.5 rounded border border-rose-900/40 text-left select-all" dir="ltr">
+                                {saveErrorMessage}
+                              </div>
+                            )}
+                          </div>
                         )}
                       </div>
 
@@ -2241,11 +2981,20 @@ export default function App() {
                         # اجرا با پورت پیش‌فرض 3000 از فایل کامپایل شده
                         pm2 start dist/server.cjs --name "sayan-api"
                       </div>
+                      <div className="p-2.5 bg-[#09090b] text-rose-400 rounded border border-[#27272a] select-all">
+                        # در صورتی که قبلاً سرویس با پورت ۳۰۰۰ ذخیره شده، اول آن را پاک کنید:
+                        pm2 delete sayan-api
+                      </div>
                       <div className="p-2.5 bg-[#09090b] text-amber-400 rounded border border-[#27272a] select-all">
-                        # اجرا با پورت سفارشی (مثلاً 5000) به صورت همیشگی
-                        pm2 start dist/server.cjs --name "sayan-api" --env PORT=5000
+                        # روش ۱: اجرا روی پورت ۵۰۰۰ به صورت دائمی (ساده و قطعی)
+                        pm2 start dist/server.cjs --name "sayan-api" -- --port 5000
+                      </div>
+                      <div className="p-2.5 bg-[#09090b] text-emerald-400 rounded border border-[#27272a] select-all">
+                        # روش ۲: اجرا با فایل کانفیگ اکوسیستم (پورت ۵۰۰۰ پیش‌فرض)
+                        pm2 start ecosystem.config.cjs
                       </div>
                       <div className="p-2.5 bg-[#09090b] text-blue-400 rounded border border-[#27272a] select-all">
+                        # ذخیره دائمی پروسه در پس‌زمینه (حتی پس از بستن CMD)
                         pm2 save
                       </div>
                     </div>
@@ -2469,6 +3218,300 @@ GET /api/external/v1/customers?apiKey=s_gate_live_xyz...
                       </div>
 
                     </div>
+                  </div>
+                </div>
+              </motion.div>
+            )}
+
+            {/* ======= TAB 5: GITHUB INSTALLER & AUTO-UPDATE ======= */}
+            {activeTab === "github" && (
+              <motion.div
+                key="github"
+                initial={{ opacity: 0, y: 15 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -15 }}
+                transition={{ duration: 0.2 }}
+                className="space-y-6 text-xs"
+              >
+                <div className="bg-[#18181b] border border-[#27272a] rounded-xl p-5 shadow-sm space-y-4">
+                  <div className="flex flex-col md:flex-row md:items-center justify-between border-b border-[#27272a] pb-4 gap-3">
+                    <div className="flex items-center gap-3">
+                      <div className="w-9 h-9 rounded-lg bg-purple-500/10 border border-purple-500/20 flex items-center justify-center text-purple-400">
+                        <Github className="w-5 h-5" />
+                      </div>
+                      <div>
+                        <h2 className="text-sm font-bold text-white flex items-center gap-2">
+                          <span>مدیریت، نصب و آپدیت آنلاین از گیت‌هاب</span>
+                          <span className="bg-purple-500/10 text-purple-400 border border-purple-500/20 text-[10px] px-2 py-0.5 rounded font-mono">Git Auto-Deploy</span>
+                        </h2>
+                        <p className="text-[11px] text-[#a1a1aa] mt-0.5">
+                          اتصال مستقیم به مخزن گیت‌هاب، دریافت آخرین تغییرات کدهای درگاه سایان و بیلد اتوماتیک بدون نیاز به دستکاری دستی ترمینال
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      onClick={fetchGithubStatus}
+                      className="px-3 py-1.5 bg-[#27272a] hover:bg-[#09090b] text-purple-300 rounded border border-[#27272a] flex items-center gap-1.5 self-start cursor-pointer"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>بررسی وضعیت گیت</span>
+                    </button>
+                  </div>
+
+                  {/* Repo Status Card */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4 bg-[#09090b] p-4 rounded-lg border border-[#27272a]">
+                    <div>
+                      <span className="text-[#71717a] block text-[10px] mb-1 font-mono">CURRENT REPOSITORY</span>
+                      <p className="font-mono text-purple-300 text-xs truncate dir-ltr text-right">
+                        {githubStatus?.repoUrl || githubRepoUrl}
+                      </p>
+                    </div>
+                    <div>
+                      <span className="text-[#71717a] block text-[10px] mb-1 font-mono">LAST COMMIT</span>
+                      <p className="font-mono text-emerald-400 text-xs truncate dir-ltr text-right">
+                        {githubStatus?.lastCommit || "در حال دریافت..."}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* GitHub Config Form */}
+                  <div className="space-y-3 pt-2">
+                    <label className="block text-xs font-semibold text-white">آدرس مخزن گیت‌هاب (GitHub Repository URL):</label>
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        type="text"
+                        value={githubRepoUrl}
+                        onChange={(e) => setGithubRepoUrl(e.target.value)}
+                        placeholder="https://github.com/mohammad7375eh/sayan-gateway-management-panel.git"
+                        className="flex-1 bg-[#09090b] border border-[#27272a] rounded px-3 py-2 text-white font-mono text-xs focus:outline-none focus:border-purple-500 dir-ltr text-left"
+                      />
+                    </div>
+
+                    {/* Action Buttons */}
+                    <div className="flex flex-wrap gap-2.5 pt-2">
+                      <button
+                        onClick={handleGithubUpdate}
+                        disabled={githubLoading}
+                        className="flex items-center gap-2 px-4 py-2 bg-purple-600 hover:bg-purple-500 text-white rounded font-medium text-xs shadow transition cursor-pointer disabled:opacity-50"
+                      >
+                        <GitPullRequest className={`w-4 h-4 ${githubLoading ? 'animate-spin' : ''}`} />
+                        <span>دریافت آپدیت و بیلد اتوماتیک (Git Pull & Build)</span>
+                      </button>
+
+                      <button
+                        onClick={handleGithubInstall}
+                        disabled={githubLoading}
+                        className="flex items-center gap-2 px-4 py-2 bg-[#27272a] hover:bg-[#18181b] text-purple-300 border border-purple-500/30 rounded font-medium text-xs transition cursor-pointer disabled:opacity-50"
+                      >
+                        <Plus className="w-4 h-4" />
+                        <span>اتصال و نصب مخزن جدید</span>
+                      </button>
+
+                      <button
+                        onClick={handleGithubUninstall}
+                        disabled={githubLoading}
+                        className="flex items-center gap-2 px-3 py-2 bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/20 rounded font-medium text-xs transition cursor-pointer disabled:opacity-50"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                        <span>قطع اتصال گیت‌هاب</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Terminal Execution Output Console */}
+                  {githubLog && (
+                    <div className="mt-4 space-y-2">
+                      <span className="text-xs font-semibold text-purple-400 flex items-center gap-1.5">
+                        <Terminal className="w-3.5 h-3.5" />
+                        <span>خروجی فرآیند نصب و آپدیت آنلاین (Live Console Output):</span>
+                      </span>
+                      <pre className="p-3 bg-[#09090b] border border-[#27272a] rounded-lg text-emerald-400 font-mono text-[11px] whitespace-pre-wrap max-h-60 overflow-y-auto dir-ltr text-left">
+                        {githubLog}
+                      </pre>
+                    </div>
+                  )}
+                </div>
+              </motion.div>
+            )}
+
+            {/* ======= TAB 6: BACKUP, RESTORE & MAINTENANCE ======= */}
+            {activeTab === "maintenance" && (
+              <motion.div
+                key="maintenance"
+                initial={{ opacity: 0, y: 15 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -15 }}
+                transition={{ duration: 0.2 }}
+                className="space-y-6 text-xs"
+              >
+                {/* Backup & Restore Section */}
+                <div className="bg-[#18181b] border border-[#27272a] rounded-xl p-5 shadow-sm space-y-5">
+                  <div className="flex items-center gap-3 border-b border-[#27272a] pb-4">
+                    <div className="w-9 h-9 rounded-lg bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400">
+                      <FileJson className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h2 className="text-sm font-bold text-white flex items-center gap-2">
+                        <span>پشتیبان‌گیری و بازگردانی کامل تنظیمات (Backup & Restore)</span>
+                      </h2>
+                      <p className="text-[11px] text-[#a1a1aa] mt-0.5">
+                        دانلود فایل خروجی کامل تنظیمات دیتابیس، کلیدهای API و گزارش‌ها جهت انتقال یا بازیابی
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                    {/* Export Card */}
+                    <div className="bg-[#09090b] border border-[#27272a] rounded-xl p-4 space-y-3 flex flex-col justify-between">
+                      <div className="space-y-2">
+                        <h3 className="text-xs font-bold text-white flex items-center gap-2">
+                          <Download className="w-4 h-4 text-amber-400" />
+                          <span>دانلود بکاپ کامل تنظیمات (Export)</span>
+                        </h3>
+                        <p className="text-[#a1a1aa] text-[11px] leading-relaxed">
+                          با کلیک روی این دکمه، یک فایل با فرمت JSON شامل کلیدهای API، اطلاعات سرور دیتابیس سایان، کوئری‌های ذخیره‌شده و کانفیگ‌ها در سیستم شما دانلود خواهد شد.
+                        </p>
+                      </div>
+
+                      <button
+                        onClick={handleExportBackup}
+                        className="w-full py-2.5 bg-amber-500 hover:bg-amber-400 text-black font-bold rounded flex items-center justify-center gap-2 transition cursor-pointer"
+                      >
+                        <Download className="w-4 h-4" />
+                        <span>دانلود فایل بکاپ (JSON Export)</span>
+                      </button>
+                    </div>
+
+                    {/* Import Card */}
+                    <div className="bg-[#09090b] border border-[#27272a] rounded-xl p-4 space-y-3">
+                      <h3 className="text-xs font-bold text-white flex items-center gap-2">
+                        <Upload className="w-4 h-4 text-blue-400" />
+                        <span>بازگردانی تنظیمات از بکاپ (Import)</span>
+                      </h3>
+                      <p className="text-[#a1a1aa] text-[11px] leading-relaxed">
+                        فایل بکاپ JSON خود را آپلود کنید یا محتوای کد آن را در کادر زیر وارد نمایید:
+                      </p>
+
+                      <div className="space-y-2">
+                        <input
+                          type="file"
+                          accept=".json"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (file) {
+                              const reader = new FileReader();
+                              reader.onload = (evt) => {
+                                try {
+                                  const parsed = JSON.parse(evt.target?.result as string);
+                                  handleImportBackup(parsed);
+                                } catch (err: any) {
+                                  setRestoreMsg({ success: false, message: "فایل انتخاب شده JSON معتبر نیست." });
+                                }
+                              };
+                              reader.readAsText(file);
+                            }
+                          }}
+                          className="block w-full text-xs text-zinc-400 file:mr-4 file:py-1.5 file:px-3 file:rounded file:border-0 file:text-xs file:font-semibold file:bg-blue-600 file:text-white hover:file:bg-blue-500 cursor-pointer"
+                        />
+
+                        <textarea
+                          rows={3}
+                          value={backupJsonText}
+                          onChange={(e) => setBackupJsonText(e.target.value)}
+                          placeholder="یا محتوای JSON بکاپ را اینجا پیست (Paste) کنید..."
+                          className="w-full bg-[#18181b] border border-[#27272a] rounded p-2 text-white font-mono text-[10px] focus:outline-none focus:border-blue-500 dir-ltr text-left"
+                        />
+
+                        <button
+                          onClick={() => handleImportBackup()}
+                          disabled={restoreLoading}
+                          className="w-full py-2 bg-blue-600 hover:bg-blue-500 text-white font-medium rounded flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-50 text-xs"
+                        >
+                          <Upload className={`w-3.5 h-3.5 ${restoreLoading ? 'animate-spin' : ''}`} />
+                          <span>بازگردانی داده‌های بکاپ</span>
+                        </button>
+
+                        {restoreMsg && (
+                          <div className={`p-2 rounded text-[11px] font-medium ${restoreMsg.success ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20' : 'bg-red-500/10 text-red-400 border border-red-500/20'}`}>
+                            {restoreMsg.message}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Database Speed & Health Management */}
+                <div className="bg-[#18181b] border border-[#27272a] rounded-xl p-5 shadow-sm space-y-4">
+                  <div className="flex items-center gap-3 border-b border-[#27272a] pb-4">
+                    <div className="w-9 h-9 rounded-lg bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400">
+                      <Activity className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h2 className="text-sm font-bold text-white">بهینه‌سازی سرعت، رفع تاخیر و مانیتورینگ سلامت اتصال (SQL Latency Fix)</h2>
+                      <p className="text-[11px] text-[#a1a1aa] mt-0.5">
+                        سامانه بهینه‌ساز خودکار برای جلوگیری از قطع شدن اتصالات به دیتابیس سایان و حذف تاخیر
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
+                    <div className="bg-[#09090b] p-3 rounded-lg border border-[#27272a] space-y-1">
+                      <span className="text-[10px] text-zinc-400 block font-mono">CONNECTION POOL</span>
+                      <span className="text-emerald-400 font-bold text-xs flex items-center gap-1">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>استخر ۲۴/۷ فعال</span>
+                      </span>
+                      <p className="text-[10px] text-zinc-500">بدون نیاز به Reconnect در هر درخواست</p>
+                    </div>
+
+                    <div className="bg-[#09090b] p-3 rounded-lg border border-[#27272a] space-y-1">
+                      <span className="text-[10px] text-zinc-400 block font-mono">KEEP-ALIVE PING</span>
+                      <span className="text-emerald-400 font-bold text-xs flex items-center gap-1">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>هر ۳۰ ثانیه</span>
+                      </span>
+                      <p className="text-[10px] text-zinc-500">جلوگیری از تایم‌اوت شبکه و فایروال</p>
+                    </div>
+
+                    <div className="bg-[#09090b] p-3 rounded-lg border border-[#27272a] space-y-1">
+                      <span className="text-[10px] text-zinc-400 block font-mono">NON-BLOCKING I/O</span>
+                      <span className="text-emerald-400 font-bold text-xs flex items-center gap-1">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>ذخیره‌سازی غیرهمگام</span>
+                      </span>
+                      <p className="text-[10px] text-zinc-500">حذف قفل شدن Event Loop</p>
+                    </div>
+
+                    <div className="bg-[#09090b] p-3 rounded-lg border border-[#27272a] space-y-1">
+                      <span className="text-[10px] text-zinc-400 block font-mono">SCHEMA CACHING</span>
+                      <span className="text-emerald-400 font-bold text-xs flex items-center gap-1">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>کش جداول فیزیکی</span>
+                      </span>
+                      <p className="text-[10px] text-zinc-500">سرعت فوق‌العاده در تصحیح خودکار</p>
+                    </div>
+                  </div>
+
+                  <div className="pt-2 flex flex-wrap gap-3">
+                    <button
+                      onClick={handleResetPool}
+                      disabled={poolResetting}
+                      className="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded font-medium text-xs flex items-center gap-2 transition cursor-pointer disabled:opacity-50"
+                    >
+                      <RotateCcw className={`w-4 h-4 ${poolResetting ? 'animate-spin' : ''}`} />
+                      <span>بازسازی و ریست فوری استخر اتصال دیتابیس</span>
+                    </button>
+
+                    <button
+                      onClick={handleRestartServer}
+                      disabled={restarting}
+                      className="px-4 py-2 bg-red-600 hover:bg-red-500 text-white rounded font-medium text-xs flex items-center gap-2 transition cursor-pointer disabled:opacity-50"
+                    >
+                      <Power className={`w-4 h-4 ${restarting ? 'animate-spin' : ''}`} />
+                      <span>ریستارت کامل پروسه سرور (PM2 Restart)</span>
+                    </button>
                   </div>
                 </div>
               </motion.div>
