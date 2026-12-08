@@ -1218,10 +1218,10 @@ export default function App() {
                       <div>
                         <h3 className="font-bold text-white text-xs flex items-center gap-2">
                           <Terminal className="w-4 h-4 text-cyan-400" />
-                          <span>فایل اجرای دابل‌کلیک منوی مدیریت ویندوز (manager-bot.bat)</span>
+                          <span>Windows Manager CLI Executable (manager-bot.bat)</span>
                         </h3>
                         <p className="text-[11px] text-[#a1a1aa] mt-0.5">
-                          این فایل در پوشه اصلی پروژه قرار دارد. با دابل‌کلیک روی آن در محیط ویندوز، منوی نصب، انیستال، بکاپ‌گیری و آپدیت باز می‌شود.
+                          Located at project root. Supports Run as Administrator and full English interactive CLI menu.
                         </p>
                       </div>
                       <a
@@ -1230,7 +1230,7 @@ export default function App() {
                         className="px-4 py-2 bg-cyan-600 hover:bg-cyan-500 text-white rounded font-bold text-xs flex items-center gap-2 transition cursor-pointer shrink-0 shadow-md"
                       >
                         <Download className="w-4 h-4" />
-                        <span>دانلود مستقیم فایل manager-bot.bat</span>
+                        <span>Download manager-bot.bat</span>
                       </a>
                     </div>
 
@@ -1238,35 +1238,36 @@ export default function App() {
                       <div className="bg-[#09090b] border border-[#27272a] rounded-xl p-4 space-y-3">
                         <h4 className="text-xs font-bold text-cyan-300 flex items-center gap-2">
                           <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                          <span>نحوه اجرا در ویندوز (Windows Execution Guide)</span>
+                          <span>Windows Execution & Admin Instructions</span>
                         </h4>
                         <ol className="list-decimal list-inside space-y-2 text-[11px] text-zinc-300 leading-relaxed">
-                          <li>به پوشه اصلی پروژه در ویندوز بروید: <code className="bg-[#18181b] px-1.5 py-0.5 rounded text-amber-300 font-mono">C:\sayan-gateway-management-panel</code></li>
-                          <li>روی فایل <strong className="text-white">manager-bot.bat</strong> دابل‌کلیک کنید.</li>
-                          <li>یک پنجره Command Prompt مشکی رنگ با منوی فارسی شکیل باز می‌شود.</li>
-                          <li>شماره گزینه دلخواه (۱ تا ۸) را وارد کنید و Enter بزنید.</li>
-                          <li>موقع <strong className="text-purple-300">آپدیت</strong> و <strong className="text-rose-300">انیستال</strong>، فایل‌ها و تنظیمات به طور <strong className="text-emerald-300">۱۰۰٪ خودکار بکاپ‌گیری</strong> می‌شوند.</li>
+                          <li>Open project directory: <code className="bg-[#18181b] px-1.5 py-0.5 rounded text-amber-300 font-mono">C:\sayan-gateway-management-panel</code></li>
+                          <li>Right-click <strong className="text-white">manager-bot.bat</strong> and select <strong className="text-emerald-400">"Run as Administrator"</strong> (or double click).</li>
+                          <li>The script automatically switches working directory to project root (<code className="text-cyan-300 font-mono">cd /d "%~dp0"</code>) preventing instant closing.</li>
+                          <li>Select menu option (1 to 8) and hit Enter.</li>
+                          <li>Automatic backups are created before <strong className="text-purple-300">Update</strong> and <strong className="text-rose-300">Uninstall</strong>.</li>
                         </ol>
                       </div>
 
                       <div className="bg-[#09090b] border border-[#27272a] rounded-xl p-4 space-y-2">
                         <h4 className="text-xs font-bold text-zinc-300 flex items-center gap-2">
                           <Bot className="w-4 h-4 text-purple-400" />
-                          <span>پیش‌نمایش منوی متنی ویندوز (CLI Preview)</span>
+                          <span>CLI Menu Preview (100% English)</span>
                         </h4>
                         <pre className="p-3 bg-[#18181b] border border-[#27272a] rounded-lg text-emerald-400 font-mono text-[10px] leading-relaxed overflow-x-auto dir-ltr text-left">
 {`================================================================================
-                    🤖 SAYAN GATEWAY MANAGER BOT (ربات مدیریت سایان)
+                    SAYAN GATEWAY MANAGER BOT v2.0
 ================================================================================
+Working Directory: C:\\sayan-gateway-management-panel
 
-  [1] 🚀 نصب و راه‌اندازی اولیه (Install & Setup Port 5000)
-  [2] 🔄 آپدیت مستقیم از گیت‌هاب (GitHub Update) + [بکاپ‌گیری خودکار]
-  [3] 🗑️ آن‌انیستال و حذف سرویس (Uninstall) + [بکاپ‌گیری خودکار]
-  [4] 💾 بکاپ‌گیری دستی از تنظیمات و داده‌ها (Manual Backup)
-  [5] ♻️ بازگردانی آخرین بکاپ (Restore Backup)
-  [6] ⚡ ریستارت سرویس، پاکسازی RAM و کاهش پینگ (Restart & Ping Fix)
-  [7] 📌 تنظیم استارت‌آپ خودکار ویندوز بعد از ریستارت (Windows Auto-Start)
-  [8] 🚪 خروج (Exit)
+  [1] Install and Initial Setup (Port 5000 + Build + PM2)
+  [2] GitHub Update (Pull + Auto-Backup + Rebuild)
+  [3] Uninstall Service (PM2 Stop/Delete + Auto-Backup)
+  [4] Manual Backup (Settings and Data Files)
+  [5] Restore Backup (Restore Latest Safe Backup)
+  [6] Restart Service and Optimize Ping (Flush DNS + Memory Refresh)
+  [7] Enable Windows Auto-Start on Reboot
+  [8] Exit
 
 ================================================================================`}
                         </pre>

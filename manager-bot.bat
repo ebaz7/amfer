@@ -1,111 +1,98 @@
 @echo off
-title Sayan Gateway Manager Bot - ربات مدیریت سایان
-chcp 65001 >nul
-cls
+cd /d "%~dp0"
+title Sayan Gateway Manager
 
 :MENU
 cls
-echo ================================================================================
-echo                    🤖 SAYAN GATEWAY MANAGER BOT (ربات مدیریت سایان)
-echo ================================================================================
+echo =====================================================================
+echo                 SAYAN GATEWAY MANAGER v2.0 (EN)
+echo =====================================================================
+echo Working Directory: %CD%
 echo.
-echo   [1] 🚀 نصب و راه‌اندازی اولیه (Install & Setup Port 5000)
-echo   [2] 🔄 آپدیت مستقیم از گیت‌هاب (GitHub Update) + [بکاپ‌گیری خودکار]
-echo   [3] 🗑️ آن‌انیستال و حذف سرویس (Uninstall) + [بکاپ‌گیری خودکار]
-echo   [4] 💾 بکاپ‌گیری دستی از تنظیمات و داده‌ها (Manual Backup)
-echo   [5] ♻️ بازگردانی آخرین بکاپ (Restore Backup)
-echo   [6] ⚡ ریستارت سرویس، پاکسازی RAM و کاهش پینگ (Restart & Ping Fix)
-echo   [7] 📌 تنظیم استارت‌آپ خودکار ویندوز بعد از ریستارت (Windows Auto-Start)
-echo   [8] 🚪 خروج (Exit)
+echo   [1] Install ^& Start (Dependencies + Build + PM2 Port 5000)
+echo   [2] GitHub Update (Auto-Backup + Pull + Rebuild)
+echo   [3] Uninstall Service (Auto-Backup + Stop PM2)
+echo   [4] Manual Backup (Configs ^& Storage)
+echo   [5] Restore Backup (Latest Safe Backup)
+echo   [6] Restart Service ^& Fix Ping / DNS
+echo   [7] Setup Windows Auto-Start
+echo   [8] Exit
 echo.
-echo ================================================================================
-set /p choice="لطفاً گزینه مورد نظر خود را انتخاب کنید (1-8): "
+echo =====================================================================
 
-if "%choice%"=="1" goto INSTALL
-if "%choice%"=="2" goto UPDATE
-if "%choice%"=="3" goto UNINSTALL
-if "%choice%"=="4" goto BACKUP
-if "%choice%"=="5" goto RESTORE
-if "%choice%"=="6" goto RESTART
-if "%choice%"=="7" goto AUTOSTART
-if "%choice%"=="8" goto EXIT
+set choice=
+set /p choice=Select an option (1-8): 
 
-echo گزینه نامعتبر است.
+if "%choice%"=="1" goto INST
+if "%choice%"=="2" goto UPD
+if "%choice%"=="3" goto UNINST
+if "%choice%"=="4" goto BK
+if "%choice%"=="5" goto REST
+if "%choice%"=="6" goto RESTAR
+if "%choice%"=="7" goto AUTO
+if "%choice%"=="8" goto FIN
+
+echo Invalid option. Please try again.
 timeout /t 2 >nul
 goto MENU
 
-:INSTALL
+:INST
 cls
-echo ================================================================================
-echo                 🚀 نصب و راه‌اندازی اولیه سرویس سایان روی پورت 5000
-echo ================================================================================
-node scripts/manager_cli.js install
+echo === INSTALLING SAYAN GATEWAY ===
+node scripts/manager_cli.cjs install
+echo.
 pause
 goto MENU
 
-:UPDATE
+:UPD
 cls
-echo ================================================================================
-echo              🔄 آپدیت پروژه از گیت‌هاب (با بکاپ‌گیری خودکار پیش از بروزرسانی)
-echo ================================================================================
-set /p repourl="آدرس مخزن گیت‌هاب (در صورت لزوم وارد کنید یا Enter بزنید): "
-node scripts/manager_cli.js update "%repourl%"
+echo === UPDATING FROM GITHUB ===
+set /p repourl=Enter Git URL (leave blank for default): 
+node scripts/manager_cli.cjs update "%repourl%"
+echo.
 pause
 goto MENU
 
-:UNINSTALL
+:UNINST
 cls
-echo ================================================================================
-echo              🗑️ آن‌انیستال و حذف سرویس (با بکاپ‌گیری خودکار از اطلاعات)
-echo ================================================================================
-echo آیا از حذف سرویس اطمینان دارید؟ (Y/N)
-set /p confirm="> "
-if /i "%confirm%"=="Y" (
-    node scripts/manager_cli.js uninstall
-) else (
-    echo لغو شد.
-)
+echo === UNINSTALLING SERVICE ===
+node scripts/manager_cli.cjs uninstall
+echo.
 pause
 goto MENU
 
-:BACKUP
+:BK
 cls
-echo ================================================================================
-echo                        💾 بکاپ‌گیری دستی از تنظیمات
-echo ================================================================================
-node scripts/manager_cli.js backup
+echo === CREATING BACKUP ===
+node scripts/manager_cli.cjs backup
+echo.
 pause
 goto MENU
 
-:RESTORE
+:REST
 cls
-echo ================================================================================
-echo                        ♻️ بازگردانی آخرین بکاپ
-echo ================================================================================
-node scripts/manager_cli.js restore
+echo === RESTORING BACKUP ===
+node scripts/manager_cli.cjs restore
+echo.
 pause
 goto MENU
 
-:RESTART
+:RESTAR
 cls
-echo ================================================================================
-echo           ⚡ ریستارت سرویس، تازه‌سازی حافظه و کاهش پینگ دیتابیس
-echo ================================================================================
-node scripts/manager_cli.js restart
+echo === RESTARTING ^& OPTIMIZING PING ===
+node scripts/manager_cli.cjs restart
+echo.
 pause
 goto MENU
 
-:AUTOSTART
+:AUTO
 cls
-echo ================================================================================
-echo             📌 فعال‌سازی راه‌اندازی خودکار پس از ریستارت ویندوز
-echo ================================================================================
-node scripts/manager_cli.js autostart
+echo === SETTING UP AUTO-START ===
+node scripts/manager_cli.cjs autostart
+echo.
 pause
 goto MENU
 
-:EXIT
-cls
-echo با تشکر - ربات مدیریت سایان بسته شد.
-timeout /t 2 >nul
-exit
+:FIN
+echo Exiting Manager.
+exit /b 0

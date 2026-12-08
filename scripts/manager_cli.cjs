@@ -28,14 +28,14 @@ function runCmd(cmd, options = {}) {
     execSync(cmd, { stdio: 'inherit', cwd: ROOT_DIR, ...options });
     return true;
   } catch (err) {
-    console.error(`\n❌ Error executing command: ${cmd}`);
+    console.error(`\n[ERROR] Error executing command: ${cmd}`);
     if (err.message) console.error(err.message);
     return false;
   }
 }
 
 function doBackup(reason = 'manual') {
-  console.log(`\n📦 Creating automatic backup before action (${reason})...`);
+  console.log(`\n[INFO] Creating automatic backup before action (${reason})...`);
   ensureDir(BACKUPS_DIR);
   const timestamp = formatDate();
   const backupFolder = path.join(BACKUPS_DIR, `backup_${timestamp}`);
@@ -60,7 +60,6 @@ function doBackup(reason = 'manual') {
     }
   }
 
-  // Record manifest
   const manifest = {
     timestamp,
     reason,
@@ -74,15 +73,15 @@ function doBackup(reason = 'manual') {
     'utf8'
   );
 
-  console.log(`✅ Backup created successfully at: ${backupFolder}`);
-  console.log(`   (${backedUpCount} configuration files secured)\n`);
+  console.log(`[OK] Backup created successfully at: ${backupFolder}`);
+  console.log(`     (${backedUpCount} configuration files secured)\n`);
   return backupFolder;
 }
 
 function doRestore() {
-  console.log('\n♻️ Searching for available backups...');
+  console.log('\n[INFO] Searching for available backups...');
   if (!fs.existsSync(BACKUPS_DIR)) {
-    console.log('❌ No backups directory found.');
+    console.log('[ERROR] No backups directory found.');
     return false;
   }
 
@@ -92,7 +91,7 @@ function doRestore() {
   }).sort().reverse();
 
   if (entries.length === 0) {
-    console.log('❌ No backup folders found.');
+    console.log('[ERROR] No backup folders found.');
     return false;
   }
 
@@ -110,15 +109,15 @@ function doRestore() {
     const src = path.join(targetBackupFolder, file);
     const dest = path.join(ROOT_DIR, file);
     fs.copyFileSync(src, dest);
-    console.log(`  ✔ Restored ${file}`);
+    console.log(`  [RESTORED] ${file}`);
   }
 
-  console.log('\n✅ Restore completed successfully!\n');
+  console.log('\n[OK] Restore completed successfully!\n');
   return true;
 }
 
 function doInstall() {
-  console.log('\n🚀 Starting full installation & setup...');
+  console.log('\n[INFO] Starting full installation & setup...');
   console.log('Step 1: Installing dependencies...');
   runCmd('npm install');
 
@@ -133,15 +132,15 @@ function doInstall() {
   
   if (runCmd(portCmd)) {
     runCmd('npx pm2 save');
-    console.log('\n✅ Installation & Startup complete! Service is running on http://localhost:5000');
+    console.log('\n[OK] Installation & Startup complete! Service is running on http://localhost:5000');
   } else {
-    console.log('\n⚠️ PM2 start failed. Starting fallback node process...');
+    console.log('\n[WARNING] PM2 start failed. Starting fallback node process...');
     runCmd('node dist/server.cjs');
   }
 }
 
 function doUpdate(repoUrl) {
-  console.log('\n🔄 Updating Sayan Gateway...');
+  console.log('\n[INFO] Updating Sayan Gateway...');
   
   // MANDATORY AUTOMATIC BACKUP BEFORE UPDATE
   doBackup('auto_update_github');
@@ -154,7 +153,7 @@ function doUpdate(repoUrl) {
   console.log('Pulling latest code from GitHub...');
   const pulled = runCmd('git pull origin main || git pull origin master || git pull');
   if (!pulled) {
-    console.log('⚠️ Git pull had warnings/conflicts. Attempting build anyway...');
+    console.log('[WARNING] Git pull had warnings/conflicts. Attempting build anyway...');
   }
 
   console.log('Rebuilding application...');
@@ -164,11 +163,11 @@ function doUpdate(repoUrl) {
   console.log('Restarting PM2 process...');
   runCmd('npx pm2 restart sayan-api || npx pm2 start dist/server.cjs --name sayan-api');
 
-  console.log('\n✅ Update completed successfully!');
+  console.log('\n[OK] Update completed successfully!');
 }
 
 function doUninstall() {
-  console.log('\n🗑️ Uninstalling Sayan Gateway...');
+  console.log('\n[INFO] Uninstalling Sayan Gateway...');
 
   // MANDATORY AUTOMATIC BACKUP BEFORE UNINSTALL
   doBackup('auto_uninstall_safety');
@@ -178,12 +177,12 @@ function doUninstall() {
   runCmd('npx pm2 delete sayan-api');
   runCmd('npx pm2 save');
 
-  console.log('\n✅ PM2 service stopped and removed.');
+  console.log('\n[OK] PM2 service stopped and removed.');
   console.log('Your configurations have been safely backed up in the "backups/" directory.');
 }
 
 function doRestartPingFix() {
-  console.log('\n⚡ Restarting Service & Optimizing Database Latency...');
+  console.log('\n[INFO] Restarting Service & Optimizing Database Latency...');
   
   if (process.platform === 'win32') {
     console.log('Flushing Windows DNS Cache...');
@@ -193,11 +192,11 @@ function doRestartPingFix() {
   console.log('Restarting PM2 sayan-api service...');
   runCmd('npx pm2 restart sayan-api || npx pm2 start dist/server.cjs --name sayan-api');
 
-  console.log('\n✅ Service restarted and memory refreshed!');
+  console.log('\n[OK] Service restarted and memory refreshed!');
 }
 
 function doAutoStart() {
-  console.log('\n📌 Setting up Windows Auto-Start after reboot...');
+  console.log('\n[INFO] Setting up Windows Auto-Start after reboot...');
   
   if (process.platform === 'win32') {
     const startupFolder = path.join(
@@ -217,10 +216,10 @@ npx pm2 resurrect || npx pm2 start dist/server.cjs --name sayan-api
 `;
     try {
       fs.writeFileSync(shortcutBatPath, batContent, 'utf8');
-      console.log(`✅ Startup file created at: ${shortcutBatPath}`);
+      console.log(`[OK] Startup file created at: ${shortcutBatPath}`);
       console.log('Sayan Gateway will now start automatically whenever Windows boots up!');
     } catch (e) {
-      console.error('Failed to write to Startup folder:', e.message);
+      console.error('[ERROR] Failed to write to Startup folder:', e.message);
     }
   } else {
     runCmd('npx pm2 startup');
